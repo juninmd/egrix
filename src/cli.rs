@@ -152,6 +152,8 @@ pub enum Group {
     Agent,
 }
 
+// `next` and `name` drive the dashboard's grouping key.
+#[cfg_attr(not(feature = "tui"), allow(dead_code))]
 impl Group {
     pub fn next(self) -> Self {
         match self {
