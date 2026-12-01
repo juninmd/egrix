@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/juninmd/egrix/actions/workflows/ci.yml"><img src="https://github.com/juninmd/egrix/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
+  <a href="https://crates.io/crates/egrix"><img src="https://img.shields.io/crates/v/egrix?color=f97316" alt="crates.io"></a>
   <img src="https://img.shields.io/badge/rust-1.85%2B-f97316" alt="Rust 1.85+">
   <img src="https://img.shields.io/badge/network-none-22d3ee" alt="No network">
   <img src="https://img.shields.io/badge/license-MIT-818cf8" alt="MIT">
@@ -28,11 +29,19 @@ and redacts every value it prints unless you pass `--reveal`.
 ## Install
 
 ```sh
-cargo install --git https://github.com/juninmd/egrix
+cargo install egrix
 ```
 
 Needs Rust 1.85 or newer. For a build without the dashboard, add
 `--no-default-features`.
+
+Prebuilt binaries for Linux (x86_64, aarch64), macOS (Apple silicon) and
+Windows are attached to each [release](https://github.com/juninmd/egrix/releases),
+with checksums and build provenance:
+
+```sh
+gh attestation verify egrix-linux-x86_64 --repo juninmd/egrix
+```
 
 ## Quick start
 
@@ -219,6 +228,14 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
+
+## Releasing
+
+Merging to `main` releases automatically when the commits since the last tag
+follow Conventional Commits: `fix:` and `perf:` bump the patch, `feat:` the
+minor, `!` or `BREAKING CHANGE:` the major. The pipeline runs the checks, writes
+the version, builds the binaries, creates the GitHub release and publishes to
+crates.io through Trusted Publishing.
 
 ## License
 
