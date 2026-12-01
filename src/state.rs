@@ -62,6 +62,7 @@ impl State {
     }
 
     /// Flip membership of `id` in a set; returns the new state.
+    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     pub fn toggle(set: &mut BTreeSet<String>, id: &str) -> bool {
         if set.remove(id) {
             false
