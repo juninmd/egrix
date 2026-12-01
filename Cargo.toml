@@ -6,6 +6,7 @@ rust-version = "1.85"
 description = "Find leaked credentials and suspicious network destinations in AI agent transcripts. Local, offline, redacted by default."
 license = "MIT"
 repository = "https://github.com/juninmd/egrix"
+homepage = "https://github.com/juninmd/egrix"
 readme = "README.md"
 keywords = ["security", "secrets", "llm", "agents", "cli"]
 categories = ["command-line-utilities", "development-tools"]
