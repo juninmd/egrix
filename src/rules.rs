@@ -1,0 +1,313 @@
+//! Secret rules: loading, matching and redaction. Pure over text, so the whole
+//! rule set is testable without touching the filesystem.
+
+use crate::model::Severity;
+use regex::{Regex, RegexSet};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::Path;
+
+const BUNDLED: &str = include_str!("../assets/rules/secrets.toml");
+
+#[derive(Deserialize)]
+struct RuleFile {
+    #[serde(default)]
+    rules: Vec<RuleSpec>,
+}
+
+#[derive(Deserialize)]
+struct RuleSpec {
+    id: String,
+    pattern: String,
+    #[serde(default)]
+    severity: Severity,
+    #[serde(default)]
+    capture: usize,
+    #[serde(default)]
+    min_entropy: f64,
+}
+
+pub struct Rule {
+    pub id: String,
+    pub severity: Severity,
+    pub pattern: String,
+    re: Regex,
+    capture: usize,
+    min_entropy: f64,
+    pub bundled: bool,
+}
+
+/// One secret found in a line.
+#[derive(Debug, PartialEq)]
+pub struct Hit<'a> {
+    pub rule: usize,
+    pub value: &'a str,
+}
+
+pub struct RuleSet {
+    rules: Vec<Rule>,
+    /// Answers "does any rule match this line" in one pass, so the per-rule
+    /// capture search only runs on the rare line that holds a candidate.
+    prefilter: Option<RegexSet>,
+    /// Problems found while loading user rules, for the caller to print.
+    pub warnings: Vec<String>,
+}
+
+impl RuleSet {
+    #[cfg(test)]
+    pub fn bundled() -> Self {
+        Self::build(parse(BUNDLED, "bundled rules").unwrap_or_default(), Vec::new(), Vec::new())
+    }
+
+    /// Bundled rules plus every `*.toml` in the user's rules directory. A user
+    /// rule with a bundled id replaces it.
+    pub fn load(user_dir: &Path) -> Self {
+        let bundled = parse(BUNDLED, "bundled rules").unwrap_or_default();
+        let (mut user, mut warnings) = (Vec::new(), Vec::new());
+        let mut files: Vec<_> = std::fs::read_dir(user_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+            .collect();
+        files.sort();
+        for path in files {
+            let name = path.display().to_string();
+            match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|c| parse(&c, &name)) {
+                Ok(specs) => user.extend(specs),
+                Err(e) => warnings.push(e),
+            }
+        }
+        Self::build(bundled, user, warnings)
+    }
+
+    fn build(bundled: Vec<RuleSpec>, user: Vec<RuleSpec>, mut warnings: Vec<String>) -> Self {
+        let mut rules: Vec<Rule> = Vec::new();
+        let mut index: HashMap<String, usize> = HashMap::new();
+        let tagged = bundled.into_iter().map(|s| (s, true)).chain(user.into_iter().map(|s| (s, false)));
+        for (spec, is_bundled) in tagged {
+            let re = match Regex::new(&spec.pattern) {
+                Ok(re) => re,
+                Err(e) => {
+                    warnings.push(format!("rule `{}` skipped: invalid pattern ({e})", spec.id));
+                    continue;
+                }
+            };
+            if spec.capture >= re.captures_len() {
+                warnings.push(format!("rule `{}` skipped: no capture group {}", spec.id, spec.capture));
+                continue;
+            }
+            let rule = Rule {
+                id: spec.id.clone(),
+                severity: spec.severity,
+                pattern: spec.pattern,
+                re,
+                capture: spec.capture,
+                min_entropy: spec.min_entropy,
+                bundled: is_bundled,
+            };
+            match index.get(&spec.id) {
+                Some(&i) => rules[i] = rule,
+                None => {
+                    index.insert(spec.id, rules.len());
+                    rules.push(rule);
+                }
+            }
+        }
+        let prefilter = RegexSet::new(rules.iter().map(|r| r.re.as_str())).ok();
+        Self { rules, prefilter, warnings }
+    }
+
+    pub fn rules(&self) -> &[Rule] {
+        &self.rules
+    }
+
+    pub fn rule(&self, i: usize) -> &Rule {
+        &self.rules[i]
+    }
+
+    /// Every secret in one line. Rule order is priority: when two rules match
+    /// the same value, the earlier (more specific) one keeps it.
+    pub fn find<'a>(&self, line: &'a str) -> Vec<Hit<'a>> {
+        let matched = self.prefilter.as_ref().map(|set| set.matches(line));
+        if matched.as_ref().is_some_and(|m| !m.matched_any()) {
+            return Vec::new();
+        }
+        let mut hits: Vec<Hit<'a>> = Vec::new();
+        for (i, rule) in self.rules.iter().enumerate() {
+            if matched.as_ref().is_some_and(|m| !m.matched(i)) {
+                continue;
+            }
+            for caps in rule.re.captures_iter(line) {
+                let Some(m) = caps.get(rule.capture) else { continue };
+                let value = m.as_str();
+                if rule.min_entropy > 0.0 && entropy(value) < rule.min_entropy {
+                    continue;
+                }
+                if !hits.iter().any(|h| h.value.contains(value) || value.contains(h.value)) {
+                    hits.push(Hit { rule: i, value });
+                }
+            }
+        }
+        hits
+    }
+
+    /// Replace every secret in `text` with its preview. For anything egrix
+    /// prints that came out of a transcript.
+    pub fn redact(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        for line in text.lines() {
+            for hit in self.find(line) {
+                let shown = preview(hit.value);
+                while let Some(start) = out.find(hit.value) {
+                    let end = span_end(&out, start, hit.value);
+                    out.replace_range(start..end, &shown);
+                    if shown.contains(hit.value) {
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+fn parse(content: &str, origin: &str) -> Result<Vec<RuleSpec>, String> {
+    toml::from_str::<RuleFile>(content).map(|f| f.rules).map_err(|e| format!("{origin}: {}", e.message()))
+}
+
+/// Stable id for a secret: safe to store and print, useless for recovering it.
+pub fn fingerprint(rule: &str, value: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(rule.as_bytes());
+    h.update([0]);
+    h.update(value.as_bytes());
+    h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Short values are fully masked. Longer ones keep four leading and two
+/// trailing characters, so two different leaks stay distinguishable.
+pub fn preview(value: &str) -> String {
+    if is_pem_header(value) {
+        return "[private key hidden]".to_string();
+    }
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= 8 {
+        return "*".repeat(chars.len());
+    }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 2..].iter().collect();
+    format!("{head}{}{tail}", "*".repeat((chars.len() - 6).min(16)))
+}
+
+pub fn is_pem_header(value: &str) -> bool {
+    value.trim_start().starts_with("-----BEGIN") && value.contains("PRIVATE KEY")
+}
+
+/// Where the text of a secret ends. A private key rule matches only the
+/// `BEGIN` line, so the span runs through the matching `END` line: hiding the
+/// header alone would leave the key body in view.
+pub fn span_end(content: &str, start: usize, value: &str) -> usize {
+    let end = start + value.len();
+    if !is_pem_header(value) {
+        return end;
+    }
+    let rest = &content[end..];
+    let Some(footer) = rest.find("-----END") else { return end };
+    let after = footer + "-----END".len();
+    match rest[after..].find("-----") {
+        Some(close) => end + after + close + "-----".len(),
+        None => end,
+    }
+}
+
+fn entropy(s: &str) -> f64 {
+    if s.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0usize; 256];
+    for &b in s.as_bytes() {
+        counts[b as usize] += 1;
+    }
+    let len = s.len() as f64;
+    counts
+        .iter()
+        .filter(|&&c| c > 0)
+        .map(|&c| {
+            let p = c as f64 / len;
+            -p * p.log2()
+        })
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(set: &RuleSet, line: &str) -> Vec<String> {
+        set.find(line).iter().map(|h| set.rule(h.rule).id.clone()).collect()
+    }
+
+    #[test]
+    fn bundled_rules_all_compile() {
+        let set = RuleSet::bundled();
+        assert!(set.warnings.is_empty(), "{:?}", set.warnings);
+        assert!(set.rules().len() > 50);
+    }
+
+    #[test]
+    fn finds_provider_keys_with_their_own_label() {
+        let set = RuleSet::bundled();
+        assert_eq!(ids(&set, "key AKIAIOSFODNN7EXAMPLE here"), ["aws-access-key-id"]);
+        let token = format!("gh{}_{}", "p", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        assert_eq!(ids(&set, &format!("export GH_TOKEN={token}")), ["github-token"]);
+        assert_eq!(ids(&set, "-----BEGIN RSA PRIVATE KEY-----"), ["private-key-block"]);
+    }
+
+    #[test]
+    fn entropy_gate_rejects_placeholders() {
+        let set = RuleSet::bundled();
+        assert!(set.find("password = \"aaaaaaaaaaaaaaaaaaaaaaaa\"").is_empty());
+        assert_eq!(ids(&set, "api_key = \"q8Zx2LmN7pR4tVw9Kc3Jd6Hf\""), ["generic-secret-assignment"]);
+    }
+
+    #[test]
+    fn plain_text_has_no_findings() {
+        let set = RuleSet::bundled();
+        assert!(set.find("fn main() { println!(\"hello\"); }").is_empty());
+    }
+
+    #[test]
+    fn preview_never_contains_the_middle() {
+        let p = preview("AKIAIOSFODNN7EXAMPLE");
+        assert!(p.starts_with("AKIA") && p.ends_with("LE") && !p.contains("IOSFODNN"));
+        assert_eq!(preview("short"), "*****");
+    }
+
+    #[test]
+    fn fingerprint_is_stable_and_rule_scoped() {
+        assert_eq!(fingerprint("a", "v"), fingerprint("a", "v"));
+        assert_ne!(fingerprint("a", "v"), fingerprint("b", "v"));
+        assert_eq!(fingerprint("a", "v").len(), 16);
+    }
+
+    #[test]
+    fn redact_masks_every_secret_in_a_text() {
+        let set = RuleSet::bundled();
+        let out = set.redact("one AKIAIOSFODNN7EXAMPLE\ntwo AKIAIOSFODNN7EXAMPLE");
+        assert!(!out.contains("AKIAIOSFODNN7EXAMPLE"));
+        let pem = set.redact("a -----BEGIN RSA PRIVATE KEY-----\\nMIIbody\\n-----END RSA PRIVATE KEY----- b");
+        assert_eq!(pem, "a [private key hidden] b");
+    }
+
+    #[test]
+    fn user_rule_replaces_a_bundled_id_and_bad_rules_warn() {
+        let user = parse("[[rules]]\nid='jwt'\npattern='NEVER'\n[[rules]]\nid='bad'\npattern='('", "t").unwrap();
+        let set = RuleSet::build(parse(BUNDLED, "b").unwrap(), user, Vec::new());
+        assert_eq!(set.warnings.len(), 1);
+        let jwt = set.rules().iter().find(|r| r.id == "jwt").unwrap();
+        assert!(!jwt.bundled && jwt.pattern == "NEVER");
+    }
+}

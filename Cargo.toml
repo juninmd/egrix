@@ -1,0 +1,37 @@
+[package]
+name = "egrix"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Find leaked credentials and suspicious network destinations in AI agent transcripts. Local, offline, redacted by default."
+license = "MIT"
+repository = "https://github.com/juninmd/egrix"
+readme = "README.md"
+keywords = ["security", "secrets", "llm", "agents", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+exclude = ["/assets/banner.svg", "/assets/screenshot.svg", "/.github"]
+
+[features]
+default = ["tui"]
+# Interactive dashboard (bare `egrix` in a terminal). Every action it offers is
+# also a plain command, so a build without it loses nothing but the screen.
+tui = ["dep:ratatui"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+ratatui = { version = "0.30", optional = true }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+toml = "1.1"
+walkdir = "2"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
+
+[dev-dependencies]
+tempfile = "3.27.0"
