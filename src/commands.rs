@@ -115,13 +115,22 @@ pub fn fix(filter: &Filter, id: Option<&str>, undo: bool, yes: bool) -> Result<E
         return Ok(ExitCode::SUCCESS);
     }
     let mut done = 0;
+    let mut failure = None;
     for s in targets {
-        let files = if undo { fix::unmask(&env.rules, &mut env.state, &s.id)? } else { fix::mask(&env.paths, &mut env.state, s)? };
-        done += usize::from(files > 0);
+        let result = if undo { fix::unmask(&env.rules, &mut env.state, &s.id) } else { fix::mask(&env.paths, &mut env.state, s) };
+        match result {
+            Ok(files) => done += usize::from(files > 0),
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
         env.state.known.insert(s.id.clone());
     }
     env.save_state()?;
     println!("{} {}.", if undo { "Restored" } else { "Masked" }, plural(done, "secret"));
+    if let Some(error) = failure {
+        return Err(error).context("some files could not be changed; what did change is saved");
+    }
     Ok(ExitCode::SUCCESS)
 }
 
