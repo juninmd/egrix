@@ -16,7 +16,7 @@ const MAX_JSON_BYTES: u64 = 1024 * 1024;
 const MAX_CHECKSUM_BYTES: u64 = 64 * 1024;
 const MAX_BINARY_BYTES: u64 = 512 * 1024 * 1024;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Cache {
     #[serde(default)]
     last_checked: u64,
@@ -30,6 +30,12 @@ pub struct Cache {
 
 fn enabled() -> bool {
     true
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self { last_checked: 0, latest: String::new(), auto_install: true, just_updated: false }
+    }
 }
 
 #[derive(Deserialize)]
