@@ -95,8 +95,8 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
             plain(label)
         });
     }
-    let open = app.report.open_secrets().count();
-    let flagged = app.report.flagged_hosts().count();
+    let open = app.open_secrets().count();
+    let flagged = app.flagged_hosts().count();
     let mut status = vec![dim(format!("period: {} · ", PERIODS[app.period].1))];
     status.push(colored(format!("{} open", plural(open, "secret")), if open > 0 { BAD } else { GOOD }));
     status.push(dim(" · "));
@@ -149,10 +149,10 @@ fn split(area: Rect) -> [Rect; 2] {
 
 fn draw_summary(frame: &mut Frame, app: &App, area: Rect) {
     let r = &app.report;
-    let secrets: Vec<&Secret> = r.secrets.iter().collect();
+    let secrets: Vec<&Secret> = app.secrets_in_period().collect();
     let live = |f: fn(&&&Secret) -> bool| secrets.iter().filter(|s| !s.progress.ignored).filter(f).count();
     let (unrotated, unmasked) = (live(|s| !s.progress.rotated), live(|s| !s.progress.masked));
-    let count = |v: Verdict| r.hosts.iter().filter(|h| h.verdict == v).count();
+    let count = |v: Verdict| app.hosts_in_period().filter(|h| h.verdict == v).count();
     let agents: Vec<&str> = r.agents.iter().map(|a| a.name()).collect();
     let stat = |label: &str, value: String, color: Color| Line::from(vec![dim(cell(label, 30)), colored(value, color)]);
     let level = |n: usize, bad: Color| if n > 0 { bad } else { GOOD };
@@ -161,7 +161,7 @@ fn draw_summary(frame: &mut Frame, app: &App, area: Rect) {
         heading(format!("Last scan · {} · period: {}", time::format(r.today), PERIODS[app.period].1)),
         stat("files read", r.scanned_files.to_string(), Color::Reset),
         stat("agents", if agents.is_empty() { "none found".into() } else { agents.join(" ") }, Color::Reset),
-        stat("open secrets", r.open_secrets().count().to_string(), level(r.open_secrets().count(), BAD)),
+        stat("open secrets", app.open_secrets().count().to_string(), level(app.open_secrets().count(), BAD)),
         stat("credential not rotated", unrotated.to_string(), level(unrotated, BAD)),
         stat("history not masked", unmasked.to_string(), level(unmasked, WARN)),
         stat("ignored (false positives)", secrets.iter().filter(|s| s.progress.ignored).count().to_string(), Color::Reset),
@@ -190,7 +190,7 @@ fn draw_summary(frame: &mut Frame, app: &App, area: Rect) {
     lines.push(Line::default());
     lines.push(if r.scanned_files == 0 {
         Line::from(dim("No agent history found on this machine."))
-    } else if r.open_secrets().next().is_some() {
+    } else if app.open_secrets().next().is_some() {
         Line::from(vec![
             bold("Next: ", Color::Reset),
             colored("enter", ACCENT),
