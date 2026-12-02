@@ -195,9 +195,11 @@ impl Report {
         let cutoff = days.map(|n| self.today - n);
         self.hosts.iter().filter(move |h| cutoff.is_none_or(|c| h.last_seen >= c))
     }
+    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     pub fn open_secrets_since(&self, days: Option<i64>) -> impl Iterator<Item = &Secret> {
         self.secrets_since(days).filter(|s| s.is_open())
     }
+    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     pub fn flagged_hosts_since(&self, days: Option<i64>) -> impl Iterator<Item = &Host> {
         self.hosts_since(days).filter(|h| h.verdict == Verdict::Flagged)
     }
