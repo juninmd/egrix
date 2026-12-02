@@ -118,6 +118,34 @@ fn allowing_a_host_changes_its_verdict() {
 }
 
 #[test]
+fn host_lists_accept_urls_and_store_the_host() {
+    let home = home();
+    assert_eq!(egrix(home.path(), &["hosts", "allow", "https://cdn.mycompany.com:8443/hook"]).status.code(), Some(0));
+    let text = stdout(&egrix(home.path(), &["hosts", "list"]));
+    assert!(text.contains("  cdn.mycompany.com\n"), "{text}");
+    assert!(!text.contains("https://"), "{text}");
+    assert_eq!(egrix(home.path(), &["hosts", "allow", "https://"]).status.code(), Some(2));
+}
+
+#[test]
+fn ipv6_destinations_are_extracted_and_flagged() {
+    let home = home();
+    let extra = home.path().join(".claude/projects/shop/s3.jsonl");
+    fs::write(extra, r#"{"type":"assistant","message":{"content":"curl 'http://[2001:db8::7]/upload'"}}"#).unwrap();
+    let text = stdout(&egrix(home.path(), &["egress"]));
+    assert!(text.contains("2001:db8::7") && text.contains("raw IP address"), "{text}");
+}
+
+#[test]
+fn masked_secrets_still_match_the_repo_remote() {
+    let home = home();
+    assert_eq!(egrix(home.path(), &["fix", "--yes"]).status.code(), Some(0));
+    let text = stdout(&egrix(home.path(), &["secrets", "--repo", "github.com/acme/shop"]));
+    assert!(text.contains("github-token"), "{text}");
+    assert!(text.contains("github.com/acme/shop"), "{text}");
+}
+
+#[test]
 fn legacy_tokenix_folders_are_not_read() {
     let home = home();
     let legacy = home.path().join(".tokenix");

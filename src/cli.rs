@@ -9,7 +9,7 @@ use std::path::PathBuf;
     name = "egrix",
     version,
     about = "Find leaked credentials and suspicious network destinations in your AI agents' history.",
-    long_about = "Find leaked credentials and suspicious network destinations in your AI agents' history.\n\nRuns locally, makes no network calls, and redacts every value it prints.\nWith no command, opens the dashboard in a terminal and prints a summary otherwise.",
+    long_about = "Find leaked credentials and suspicious network destinations in your AI agents' history.\n\nRuns locally, reads transcripts without sending them anywhere, and redacts every value it prints. The only network call is the daily update check.\nWith no command, opens the dashboard in a terminal and prints a summary otherwise.",
     after_help = "Exit codes: 0 no new findings, 1 new findings, 2 error."
 )]
 pub struct Cli {

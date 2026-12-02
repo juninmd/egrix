@@ -168,6 +168,10 @@ egrix hosts deny  suspicious.example
 egrix egress --show transfer.sh     # what was sent or fetched
 ```
 
+`allow` and `deny` take a bare host, a `host:port`, or a full URL; egrix stores
+the bare host and matches it with its subdomains. IPv6 literals are accepted
+with or without brackets.
+
 A flagged host means "look at this", not "you were breached". egrix reads what
 the agent wrote down; it does not watch the network.
 

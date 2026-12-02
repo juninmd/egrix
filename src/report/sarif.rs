@@ -50,7 +50,55 @@ pub fn render(report: &Report) -> Result<String> {
 
 fn location(loc: &Location) -> Value {
     json!({ "physicalLocation": {
-        "artifactLocation": { "uri": loc.file.to_string_lossy() },
+        "artifactLocation": { "uri": uri(&loc.file) },
         "region": { "startLine": loc.line.max(1) },
     }})
+}
+
+/// A transcript path as a URI: forward slashes and percent-encoding. A Windows
+/// drive path has to become `file:///C:/…` to be valid for SARIF consumers.
+fn uri(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let encoded: String = text
+        .bytes()
+        .map(|b| {
+            let c = b as char;
+            if c.is_ascii_alphanumeric() || "/-._~:@!$&'()*+,;=".contains(c) {
+                c.to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    if let Some(rest) = encoded.strip_prefix("//") {
+        format!("file://{rest}")
+    } else if encoded.starts_with('/') {
+        format!("file://{encoded}")
+    } else if text.len() >= 2 && text.as_bytes()[1] == b':' {
+        format!("file:///{encoded}")
+    } else {
+        encoded
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Agent;
+    use std::path::PathBuf;
+
+    #[test]
+    fn paths_become_valid_uris() {
+        assert_eq!(uri(std::path::Path::new(r"C:\Users\me\a b.jsonl")), "file:///C:/Users/me/a%20b.jsonl");
+        assert_eq!(uri(std::path::Path::new("/home/me/a#b.jsonl")), "file:///home/me/a%23b.jsonl");
+        assert_eq!(uri(std::path::Path::new("relative/a.jsonl")), "relative/a.jsonl");
+    }
+
+    #[test]
+    fn a_location_carries_its_uri_and_line() {
+        let loc = Location { agent: Agent::Claude, file: PathBuf::from(r"C:\x\a.jsonl"), line: 3, repo: None, branch: None, day: 0 };
+        let value = location(&loc);
+        assert_eq!(value["physicalLocation"]["artifactLocation"]["uri"].as_str(), Some("file:///C:/x/a.jsonl"));
+        assert_eq!(value["physicalLocation"]["region"]["startLine"].as_u64(), Some(3));
+    }
 }

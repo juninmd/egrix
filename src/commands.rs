@@ -161,22 +161,34 @@ pub fn hosts(action: &HostsAction) -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         HostsAction::Allow { host } => {
-            env.hosts.set(host, true);
-            println!("{} is allowed, with its subdomains.", hosts::normalize(host));
+            let host = host_target(host)?;
+            env.hosts.set(&host, true);
+            println!("{host} is allowed, with its subdomains.");
         }
         HostsAction::Deny { host } => {
-            env.hosts.set(host, false);
-            println!("{} is flagged, with its subdomains.", hosts::normalize(host));
+            let host = host_target(host)?;
+            env.hosts.set(&host, false);
+            println!("{host} is flagged, with its subdomains.");
         }
         HostsAction::Remove { host } => {
-            if !env.hosts.remove(host) {
-                bail!("{} is on neither list", hosts::normalize(host));
+            let host = host_target(host)?;
+            if !env.hosts.remove(&host) {
+                bail!("{host} is on neither list");
             }
-            println!("{} removed from your lists.", hosts::normalize(host));
+            println!("{host} removed from your lists.");
         }
     }
     env.save_hosts()?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Accept a host, a host:port or a URL and reduce it to the host list form.
+fn host_target(input: &str) -> Result<String> {
+    let host = hosts::normalize(input);
+    if host.is_empty() {
+        bail!("`{input}` is not a host");
+    }
+    Ok(host)
 }
 
 pub fn rules(action: &RulesAction) -> Result<ExitCode> {
