@@ -173,10 +173,7 @@ impl Collector<'_> {
 
     fn repo_matches(&self, cursor: &Cursor) -> bool {
         let Some(filter) = &self.repo_filter else { return true };
-        cursor
-            .repo
-            .as_ref()
-            .is_some_and(|r| r.name.to_lowercase().contains(filter) || r.remote.as_ref().is_some_and(|x| x.to_lowercase().contains(filter)))
+        cursor.repo.as_ref().is_some_and(|r| r.matches(filter))
     }
 
     fn finish(mut self, today: Day) -> (Vec<Secret>, Vec<Host>) {
@@ -189,7 +186,7 @@ impl Collector<'_> {
         // the user still sees what is waiting for a rotation.
         for (id, record) in &state.masked {
             let in_scope = self.cutoff.is_none_or(|c| record.location.day >= c)
-                && self.repo_filter.as_ref().is_none_or(|f| record.location.repo_name().to_lowercase().contains(f));
+                && self.repo_filter.as_ref().is_none_or(|f| record.location.repo.as_ref().is_some_and(|r| r.matches(f)));
             if self.secret_index.contains_key(id) || !in_scope {
                 continue;
             }

@@ -47,8 +47,21 @@ impl Paths {
     /// Display form of a path: `~/…` when it lives under the home directory.
     pub fn tilde(&self, p: &Path) -> String {
         match p.strip_prefix(&self.home) {
-            Ok(rest) => format!("~/{}", rest.display()),
+            Ok(rest) => format!("~/{}", rest.display().to_string().replace('\\', "/")),
             Err(_) => p.display().to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tilde_display_uses_forward_slashes_inside_the_home() {
+        let home = PathBuf::from("home");
+        let paths = Paths { home: home.clone(), config: home.join("c"), data: home.join("d") };
+        let shown = paths.tilde(&home.join(".claude").join("projects").join("s.jsonl"));
+        assert_eq!(shown, "~/.claude/projects/s.jsonl");
     }
 }

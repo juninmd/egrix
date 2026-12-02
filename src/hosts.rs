@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -96,7 +97,12 @@ pub struct HostLists {
 impl HostLists {
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text).with_context(|| format!("{} is not valid", path.display())),
+            Ok(text) => {
+                let mut lists: Self = toml::from_str(&text).with_context(|| format!("{} is not valid", path.display()))?;
+                lists.allow = normalize_all(lists.allow);
+                lists.deny = normalize_all(lists.deny);
+                Ok(lists)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
         }
@@ -153,11 +159,31 @@ fn covers(entry: &str, host: &str) -> bool {
 }
 
 pub fn normalize(host: &str) -> String {
+    let mut host = host.trim();
+    if let Some((_, rest)) = host.split_once("://") {
+        host = rest;
+    }
+    if let Some((_, rest)) = host.rsplit_once('@') {
+        host = rest;
+    }
+    host = host.split(['/', '?', '#']).next().unwrap_or(host);
+    if let Some(rest) = host.strip_prefix('[') {
+        // A bracketed IPv6 literal, optionally followed by `:port`.
+        host = rest.split(']').next().unwrap_or(rest);
+    } else if host.matches(':').count() == 1 {
+        // `host:port`; a bare IPv6 address has more than one colon.
+        host = host.split(':').next().unwrap_or(host);
+    }
     host.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
+/// Normalize a whole list and drop entries that hold no host at all.
+fn normalize_all(hosts: BTreeSet<String>) -> BTreeSet<String> {
+    hosts.into_iter().map(|h| normalize(&h)).filter(|h| !h.is_empty()).collect()
+}
+
 fn is_ip(host: &str) -> bool {
-    host.parse::<std::net::Ipv4Addr>().is_ok()
+    host.parse::<IpAddr>().is_ok()
 }
 
 /// Loopback, private ranges and friends: traffic that never leaves the machine
@@ -166,8 +192,15 @@ fn is_local(host: &str) -> bool {
     if host == "localhost" || host.ends_with(".local") || host.ends_with(".internal") || host.ends_with(".localhost") {
         return true;
     }
-    match host.parse::<std::net::Ipv4Addr>() {
-        Ok(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast(),
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast(),
+        Ok(IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local()
+                || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified())
+        }
         Err(_) => false,
     }
 }
@@ -176,8 +209,12 @@ fn url_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         // Userinfo (`https://token@host`) stays outside the capture group, so
-        // group 1 is always the destination and never a credential.
-        Regex::new(r#"(?i)\b(?:https?|wss?|ftps?|ssh)://(?:[^/@\s"'<>\\]+@)?([a-z0-9][a-z0-9.-]*)|\bgit@([a-z0-9][a-z0-9.-]*):"#).unwrap()
+        // the group is always the destination and never a credential. Bracketed
+        // IPv6 literals are matched before the hostname shape.
+        Regex::new(
+            r#"(?i)\b(?:https?|wss?|ftps?|ssh)://(?:[^/@\s"'<>\\]+@)?(?:\[([0-9a-f:.]+)\]|([a-z0-9][a-z0-9.-]*))|\bgit@([a-z0-9][a-z0-9.-]*):"#,
+        )
+        .unwrap()
     })
 }
 
@@ -196,7 +233,7 @@ pub fn extract(line: &str) -> Vec<String> {
     }
     let mut out: Vec<String> = Vec::new();
     for caps in url_re().captures_iter(line) {
-        let Some(m) = caps.get(1).or_else(|| caps.get(2)) else { continue };
+        let Some(m) = caps.get(1).or_else(|| caps.get(2)).or_else(|| caps.get(3)) else { continue };
         let host = normalize(m.as_str());
         let plausible =
             is_ip(&host) || host.rsplit_once('.').is_some_and(|(_, tld)| tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic()));
@@ -219,6 +256,21 @@ mod tests {
     }
 
     #[test]
+    fn extracts_ipv6_destinations_and_drops_local_ones() {
+        assert_eq!(extract("curl 'http://[2001:DB8::7]/upload' --data @.env"), ["2001:db8::7"]);
+        assert!(extract("http://[::1]:8080/x http://[fe80::1]/ http://[fd00::5]/ http://[::ffff:127.0.0.1]/").is_empty());
+        assert_eq!(HostLists::default().verdict("2001:db8::7"), (Verdict::Flagged, "raw IP address".into()));
+    }
+
+    #[test]
+    fn normalizes_url_like_host_input() {
+        assert_eq!(normalize(" HTTPS://user:tok@CDN.Example.COM:8443/path?q=1 "), "cdn.example.com");
+        assert_eq!(normalize("[2001:DB8::7]:9000"), "2001:db8::7");
+        assert_eq!(normalize("pastebin.com."), "pastebin.com");
+        assert_eq!(normalize("https://"), "");
+    }
+
+    #[test]
     fn drops_local_and_implausible_hosts() {
         assert!(extract("http://localhost:3000 http://127.0.0.1:8080 http://10.0.0.5/ http://db.internal/").is_empty());
         assert!(extract("see https://foo and https://v1.2/").is_empty());
@@ -237,5 +289,13 @@ mod tests {
         lists.set("github.com", false);
         assert_eq!(lists.verdict("api.github.com"), (Verdict::Flagged, "your deny list".into()));
         assert!(lists.allow.contains("pastebin.com") && !lists.allow.contains("github.com"));
+    }
+
+    #[test]
+    fn url_shaped_entries_are_stored_as_hosts() {
+        let mut lists = HostLists::default();
+        lists.set("https://cdn.mycompany.com:8443/path", true);
+        assert!(lists.allow.contains("cdn.mycompany.com"));
+        assert_eq!(lists.verdict("api.cdn.mycompany.com").0, Verdict::Allowed);
     }
 }

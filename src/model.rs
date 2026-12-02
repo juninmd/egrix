@@ -72,6 +72,13 @@ pub struct Repo {
     pub remote: Option<String>,
 }
 
+impl Repo {
+    /// Whether the name or remote contains `filter` (already lowercased).
+    pub fn matches(&self, filter: &str) -> bool {
+        self.name.to_lowercase().contains(filter) || self.remote.as_ref().is_some_and(|r| r.to_lowercase().contains(filter))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Location {
     pub agent: Agent,

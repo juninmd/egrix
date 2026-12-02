@@ -53,5 +53,23 @@ impl Style {
 }
 
 pub fn plural(n: usize, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+    if n == 1 {
+        return format!("{n} {word}");
+    }
+    let sibilant = word.ends_with('s') || word.ends_with('x') || word.ends_with('z') || word.ends_with("ch") || word.ends_with("sh");
+    format!("{n} {word}{}", if sibilant { "es" } else { "s" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plural_spells_sibilants_with_es() {
+        assert_eq!(plural(1, "match"), "1 match");
+        assert_eq!(plural(2, "match"), "2 matches");
+        assert_eq!(plural(2, "host"), "2 hosts");
+        assert_eq!(plural(2, "file"), "2 files");
+        assert_eq!(plural(2, "box"), "2 boxes");
+    }
 }
