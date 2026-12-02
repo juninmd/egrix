@@ -17,29 +17,50 @@ pub fn marker(id: &str) -> String {
 }
 
 /// Mask `secret` in every file that holds it. Returns how many files changed.
+/// A file that cannot be written does not discard the edits already made: they
+/// are recorded in `state` and the first error is returned afterwards.
 pub fn mask(paths: &Paths, state: &mut State, secret: &Secret) -> Result<usize> {
     let Some(value) = secret.value.as_deref() else { bail!("{} is already masked", secret.rule) };
-    let backup_dir = paths.backup_dir().join(&secret.id);
     let mut edits = state.masked.get(&secret.id).map(|m| m.edits.clone()).unwrap_or_default();
-    let mut changed = 0;
+    let (mut changed, mut failure) = (0, None);
 
     for file in &secret.files {
-        let content = read(file)?;
+        let content = match read(file) {
+            Ok(content) => content,
+            Err(e) => {
+                failure.get_or_insert(e);
+                continue;
+            }
+        };
         let (masked, count) = replace(&content, value, &marker(&secret.id));
         if count == 0 {
             continue;
         }
-        if !edits.iter().any(|e| &e.file == file) {
-            std::fs::create_dir_all(&backup_dir).with_context(|| format!("cannot create {}", backup_dir.display()))?;
-            state::private(&backup_dir);
-            let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let backup = backup_dir.join(format!("{}-{name}", edits.len()));
-            std::fs::copy(file, &backup).with_context(|| format!("cannot back up {}", file.display()))?;
-            state::private(&backup);
-            edits.push(Edit { file: file.clone(), backup });
+        let pending = if edits.iter().any(|e| &e.file == file) {
+            None
+        } else {
+            match backup(paths, secret, file, edits.len()) {
+                Ok(edit) => Some(edit),
+                Err(e) => {
+                    failure.get_or_insert(e);
+                    continue;
+                }
+            }
+        };
+        match write(file, &masked) {
+            Ok(()) => {
+                if let Some(edit) = pending {
+                    edits.push(edit);
+                }
+                changed += 1;
+            }
+            Err(e) => {
+                if let Some(edit) = pending {
+                    let _ = std::fs::remove_file(&edit.backup);
+                }
+                failure.get_or_insert(e);
+            }
         }
-        write(file, &masked)?;
-        changed += 1;
     }
     if changed > 0 {
         state.masked.insert(
@@ -53,22 +74,51 @@ pub fn mask(paths: &Paths, state: &mut State, secret: &Secret) -> Result<usize> 
             },
         );
     }
-    Ok(changed)
+    match failure {
+        Some(error) => Err(error).context("some files could not be masked; the edits that succeeded are recorded"),
+        None => Ok(changed),
+    }
 }
 
-/// Put a masked secret back. Returns how many files were restored.
+/// Copy a transcript aside before it is rewritten.
+fn backup(paths: &Paths, secret: &Secret, file: &Path, index: usize) -> Result<Edit> {
+    let backup_dir = paths.backup_dir().join(&secret.id);
+    std::fs::create_dir_all(&backup_dir).with_context(|| format!("cannot create {}", backup_dir.display()))?;
+    state::private(&backup_dir);
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let backup = backup_dir.join(format!("{index}-{name}"));
+    std::fs::copy(file, &backup).with_context(|| format!("cannot back up {}", file.display()))?;
+    state::private(&backup);
+    Ok(Edit { file: file.to_path_buf(), backup })
+}
+
+/// Put a masked secret back. Returns how many files were restored. On an error
+/// the record is kept, so a retry can finish the files that were not restored.
 pub fn unmask(rules: &RuleSet, state: &mut State, id: &str) -> Result<usize> {
     let Some(record) = state.masked.get(id) else { bail!("nothing masked with id {id}") };
     let marker = marker(id);
-    let mut restored = 0;
+    let (mut restored, mut failure) = (0, None);
     for edit in &record.edits {
-        let backup = read(&edit.backup).with_context(|| "the backup is gone, so the original text cannot be restored")?;
+        let backup = match read(&edit.backup) {
+            Ok(backup) => backup,
+            Err(e) => {
+                failure.get_or_insert(e);
+                continue;
+            }
+        };
         let Some(original) = original_text(rules, &backup, id) else { continue };
         let Ok(current) = read(&edit.file) else { continue };
         if current.contains(&marker) {
-            write(&edit.file, &current.replace(&marker, original))?;
-            restored += 1;
+            match write(&edit.file, &current.replace(&marker, original)) {
+                Ok(()) => restored += 1,
+                Err(e) => {
+                    failure.get_or_insert(e);
+                }
+            }
         }
+    }
+    if let Some(error) = failure {
+        return Err(error).context("some files could not be restored; the record is kept so you can retry");
     }
     let record = state.masked.remove(id).expect("checked above");
     for edit in &record.edits {
@@ -138,6 +188,8 @@ fn write(path: &Path, content: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Agent, Location, Secret, Severity};
+    use std::collections::BTreeSet;
 
     #[test]
     fn replaces_only_standalone_occurrences() {
@@ -159,5 +211,35 @@ mod tests {
         let id = rules::fingerprint("aws-access-key-id", "AKIAIOSFODNN7EXAMPLE");
         assert_eq!(original_text(&rules, backup, &id), Some("AKIAIOSFODNN7EXAMPLE"));
         assert_eq!(original_text(&rules, backup, "0000000000000000"), None);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_keeps_the_other_edits_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { home: dir.path().to_path_buf(), config: dir.path().join("config"), data: dir.path().join("data") };
+        let good = dir.path().join("a.jsonl");
+        let missing = dir.path().join("missing.jsonl");
+        let value = "abcdefghij1234567890";
+        std::fs::write(&good, format!("token {value}\n")).unwrap();
+        let files = BTreeSet::from([good.clone(), missing]);
+        let secret = Secret {
+            id: "0123456789abcdef".into(),
+            rule: "test-token".into(),
+            severity: Severity::High,
+            preview: rules::preview(value),
+            value: Some(value.into()),
+            location: Location { agent: Agent::Claude, file: good.clone(), line: 1, repo: None, branch: None, day: 0 },
+            files,
+            occurrences: 1,
+            new: false,
+            progress: Default::default(),
+        };
+        let mut state = State::default();
+
+        let error = mask(&paths, &mut state, &secret).unwrap_err();
+        assert!(format!("{error:#}").contains("missing.jsonl"), "{error:#}");
+        assert!(state.masked.contains_key(&secret.id), "the successful edit must be recorded");
+        assert!(!read(&good).unwrap().contains(value));
+        assert!(state.masked[&secret.id].edits.iter().any(|e| e.file == good));
     }
 }
