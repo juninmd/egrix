@@ -25,7 +25,16 @@ The only network use is the update check: it asks GitHub for the latest release
 once a day and, unless turned off, installs it after verifying its SHA-256.
 
 <p align="center">
-  <img src="assets/screenshot.svg" alt="The egrix dashboard on the Secrets screen" width="100%">
+  <img src="https://raw.githubusercontent.com/juninmd/egrix/main/docs/screenshots/dashboard-summary.png" alt="The egrix dashboard on the Summary screen" width="100%">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/juninmd/egrix/main/docs/screenshots/dashboard-secrets.png" alt="Leaked credentials, grouped by repository and redacted" width="49%">
+  <img src="https://raw.githubusercontent.com/juninmd/egrix/main/docs/screenshots/dashboard-egress.png" alt="External destinations, with flagged, unknown and allowed verdicts" width="49%">
+</p>
+
+<p align="center">
+  <sub>Captured on Windows against a synthetic HOME. Every value is shown as egrix's redacted preview.</sub>
 </p>
 
 ## Updates
