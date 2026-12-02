@@ -10,7 +10,7 @@ homepage = "https://github.com/juninmd/egrix"
 readme = "README.md"
 keywords = ["security", "secrets", "llm", "agents", "cli"]
 categories = ["command-line-utilities", "development-tools"]
-exclude = ["/assets/banner.svg", "/assets/screenshot.svg", "/.github"]
+exclude = ["/assets/banner.svg", "/docs", "/.github"]
 
 [features]
 default = ["tui"]
