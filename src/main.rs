@@ -28,13 +28,21 @@ mod state;
 mod time;
 #[cfg(feature = "tui")]
 mod tui;
+mod update;
 
 use clap::Parser;
 use cli::{Cli, Command, Filter, Output};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    let is_update = matches!(cli.command, Some(Command::Update { .. }));
+    if let Ok(paths) = paths::Paths::from_env() {
+        if !is_update {
+            update::on_startup(&paths);
+        }
+    }
+    match run(cli) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("egrix: {error:#}");
@@ -54,6 +62,12 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Some(Command::Hosts { action }) => commands::hosts(&action),
         Some(Command::Rules { action }) => commands::rules(&action),
         Some(Command::Baseline { filter }) => commands::baseline(&filter),
+        Some(Command::Update { check, enable_auto, disable_auto, check_background }) => {
+            let paths = paths::Paths::from_env()?;
+            let opts = update::Options { check, enable_auto, disable_auto };
+            update::run(&paths, opts, check_background)?;
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 

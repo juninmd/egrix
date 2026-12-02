@@ -95,6 +95,21 @@ pub enum Command {
         #[command(flatten)]
         filter: Filter,
     },
+    /// Check for a newer egrix, or install it
+    Update {
+        /// Only report whether a newer release exists
+        #[arg(long)]
+        check: bool,
+        /// Install new releases on their own, in the background
+        #[arg(long, conflicts_with = "disable_auto")]
+        enable_auto: bool,
+        /// Stop installing new releases on their own
+        #[arg(long)]
+        disable_auto: bool,
+        /// Internal: the detached check started on launch
+        #[arg(long, hide = true)]
+        check_background: bool,
+    },
 }
 
 #[derive(Subcommand)]
