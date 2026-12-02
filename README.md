@@ -6,7 +6,7 @@
   <a href="https://github.com/juninmd/egrix/actions/workflows/ci.yml"><img src="https://github.com/juninmd/egrix/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
   <a href="https://crates.io/crates/egrix"><img src="https://img.shields.io/crates/v/egrix?color=f97316" alt="crates.io"></a>
   <img src="https://img.shields.io/badge/rust-1.85%2B-f97316" alt="Rust 1.85+">
-  <img src="https://img.shields.io/badge/network-none-22d3ee" alt="No network">
+  <img src="https://img.shields.io/badge/network-updates%20only-22d3ee" alt="Network: updates only">
   <img src="https://img.shields.io/badge/license-MIT-818cf8" alt="MIT">
 </p>
 
@@ -19,12 +19,28 @@ your home directory in plain text, for months.
 1. **Which credentials are sitting in my agent history?**
 2. **Which outside hosts did my agents talk to, and do any look wrong?**
 
-Then it helps you clean up. It runs on your machine, makes no network calls,
-and redacts every value it prints unless you pass `--reveal`.
+Then it helps you clean up. It runs on your machine, reads your transcripts without
+sending them anywhere, and redacts every value it prints unless you pass `--reveal`.
+The only network use is the update check: it asks GitHub for the latest release
+once a day and, unless turned off, installs it after verifying its SHA-256.
 
 <p align="center">
   <img src="assets/screenshot.svg" alt="The egrix dashboard on the Secrets screen" width="100%">
 </p>
+
+## Updates
+
+egrix checks GitHub releases once a day in a background process and installs a
+newer release, verified against `sha256sums.txt`. The result is announced on the
+next run. Control it with:
+
+```bash
+egrix update                 # check and install now
+egrix update --check         # only report
+egrix update --disable-auto  # keep checking, never install on its own
+```
+
+Environment: `EGRIX_AUTO_UPDATE=0|notify|1` and `EGRIX_NO_UPDATE=1` (no checks at all).
 
 ## Install
 
