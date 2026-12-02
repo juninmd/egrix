@@ -409,21 +409,34 @@ impl App {
                 self.revealed.insert(id);
             }
             Pending::Mask(ids) => {
+                let mut failure = None;
                 for id in ids {
                     let Some(secret) = self.report.secrets.iter().find(|s| s.id == id).cloned() else { continue };
-                    fix::mask(&self.env.paths, &mut self.env.state, &secret)?;
+                    let result = fix::mask(&self.env.paths, &mut self.env.state, &secret);
                     self.env.state.known.insert(id.clone());
                     self.revealed.remove(&id);
+                    if let Err(error) = result {
+                        failure.get_or_insert(error);
+                    }
                 }
                 self.save()?;
                 self.rescan();
+                if let Some(error) = failure {
+                    return Err(error);
+                }
             }
             Pending::Unmask(ids) => {
+                let mut failure = None;
                 for id in ids {
-                    fix::unmask(&self.env.rules, &mut self.env.state, &id)?;
+                    if let Err(error) = fix::unmask(&self.env.rules, &mut self.env.state, &id) {
+                        failure.get_or_insert(error);
+                    }
                 }
                 self.save()?;
                 self.rescan();
+                if let Some(error) = failure {
+                    return Err(error);
+                }
             }
         }
         Ok(())
