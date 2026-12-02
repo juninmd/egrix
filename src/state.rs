@@ -56,7 +56,13 @@ impl State {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, serde_json::to_string_pretty(self)?).with_context(|| format!("cannot write {}", path.display()))?;
+        // Write beside the target and rename, so a crash never leaves a
+        // half-written state with no pointer to the backups.
+        let mut tmp = path.to_path_buf();
+        tmp.set_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(self)?).with_context(|| format!("cannot write {}", tmp.display()))?;
+        private(&tmp);
+        std::fs::rename(&tmp, path).with_context(|| format!("cannot replace {}", path.display()))?;
         private(path);
         Ok(())
     }
@@ -83,4 +89,25 @@ pub fn private(path: &Path) {
     }
     #[cfg(not(unix))]
     let _ = path;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_through_a_temporary_file_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut state = State::default();
+        state.known.insert("0123456789abcdef".into());
+
+        state.save(&path).unwrap();
+        assert!(State::load(&path).unwrap().known.contains("0123456789abcdef"));
+        assert!(!path.with_extension("json.tmp").exists(), "the temporary file is renamed away");
+
+        state.known.insert("fedcba9876543210".into());
+        state.save(&path).unwrap();
+        assert_eq!(State::load(&path).unwrap().known.len(), 2);
+    }
 }
