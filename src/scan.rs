@@ -162,7 +162,10 @@ impl Collector<'_> {
             return;
         }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { return };
-        let field = |key: &str| value.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+        // Codex rollouts keep the session fields one level down, under `payload`.
+        let payload = value.get("payload");
+        let field =
+            |key: &str| value.get(key).or_else(|| payload.and_then(|p| p.get(key))).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
         if let Some(cwd) = field("cwd") {
             cursor.repo = Some(self.repos.resolve(cwd));
         }

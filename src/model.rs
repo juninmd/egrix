@@ -10,17 +10,19 @@ use std::path::PathBuf;
 #[serde(rename_all = "lowercase")]
 pub enum Agent {
     Claude,
+    Codex,
     Gemini,
     Copilot,
     Antigravity,
 }
 
 impl Agent {
-    pub const ALL: [Agent; 4] = [Agent::Claude, Agent::Gemini, Agent::Copilot, Agent::Antigravity];
+    pub const ALL: [Agent; 5] = [Agent::Claude, Agent::Codex, Agent::Gemini, Agent::Copilot, Agent::Antigravity];
 
     pub fn name(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
+            Agent::Codex => "codex",
             Agent::Gemini => "gemini",
             Agent::Copilot => "copilot",
             Agent::Antigravity => "antigravity",

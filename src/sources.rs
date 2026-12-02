@@ -27,6 +27,7 @@ fn roots(agent: Agent, home: &Path) -> Vec<Root> {
     let root = |parts: &[&str], only| Root { dir: parts.iter().fold(home.to_path_buf(), |p, s| p.join(s)), only };
     match agent {
         Agent::Claude => vec![root(&[".claude", "projects"], None)],
+        Agent::Codex => vec![root(&[".codex", "sessions"], None)],
         Agent::Gemini => vec![root(&[".gemini", "tmp"], Some(&["logs.json", "checkpoint.json"])), root(&[".gemini", "history"], None)],
         Agent::Copilot => vec![root(&[".copilot", "session-state"], None), root(&[".copilot", "logs"], None)],
         Agent::Antigravity => vec![root(&[".gemini", "antigravity"], None)],
