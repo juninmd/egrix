@@ -194,9 +194,78 @@ impl Report {
     pub fn flagged_hosts(&self) -> impl Iterator<Item = &Host> {
         self.hosts.iter().filter(|h| h.verdict == Verdict::Flagged)
     }
+    /// Secrets seen in the last `days`; `None` means all time.
+    pub fn secrets_since(&self, days: Option<i64>) -> impl Iterator<Item = &Secret> {
+        let cutoff = days.map(|n| self.today - n);
+        self.secrets.iter().filter(move |s| cutoff.is_none_or(|c| s.location.day >= c))
+    }
+    /// Hosts last seen in the last `days`; `None` means all time.
+    pub fn hosts_since(&self, days: Option<i64>) -> impl Iterator<Item = &Host> {
+        let cutoff = days.map(|n| self.today - n);
+        self.hosts.iter().filter(move |h| cutoff.is_none_or(|c| h.last_seen >= c))
+    }
+    pub fn open_secrets_since(&self, days: Option<i64>) -> impl Iterator<Item = &Secret> {
+        self.secrets_since(days).filter(|s| s.is_open())
+    }
+    pub fn flagged_hosts_since(&self, days: Option<i64>) -> impl Iterator<Item = &Host> {
+        self.hosts_since(days).filter(|h| h.verdict == Verdict::Flagged)
+    }
     /// What the exit code reports: open secrets and flagged hosts that are not
     /// in the baseline.
     pub fn has_new_findings(&self) -> bool {
         self.open_secrets().any(|s| s.new) || self.flagged_hosts().any(|h| h.new)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn location(day: Day) -> Location {
+        Location { agent: Agent::Claude, file: PathBuf::from("x.jsonl"), line: 1, repo: None, branch: None, day }
+    }
+
+    fn secret(id: &str, day: Day, progress: Progress) -> Secret {
+        Secret {
+            id: id.into(),
+            rule: "test-rule".into(),
+            severity: Severity::Low,
+            preview: "****".into(),
+            value: None,
+            location: location(day),
+            files: BTreeSet::new(),
+            occurrences: 1,
+            new: false,
+            progress,
+        }
+    }
+
+    fn host(name: &str, day: Day) -> Host {
+        Host {
+            host: name.into(),
+            verdict: Verdict::Flagged,
+            reason: "test".into(),
+            occurrences: 1,
+            locations: vec![location(day)],
+            last_seen: day,
+            new: false,
+        }
+    }
+
+    #[test]
+    fn period_helpers_window_secrets_and_hosts() {
+        let mut report = Report { today: 100, ..Report::default() };
+        report.secrets.push(secret("recent", 100, Progress::default()));
+        report.secrets.push(secret("old", 60, Progress::default()));
+        report.secrets.push(secret("resolved", 100, Progress { rotated: true, masked: true, ignored: false }));
+        report.hosts.push(host("recent.test", 100));
+        report.hosts.push(host("old.test", 60));
+
+        let ids = |days: Option<i64>| report.secrets_since(days).map(|s| s.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids(Some(30)), ["recent", "resolved"]);
+        assert_eq!(ids(None).len(), 3);
+        assert_eq!(report.open_secrets_since(Some(30)).count(), 1, "resolved secrets are closed");
+        assert_eq!(report.flagged_hosts_since(Some(30)).count(), 1);
+        assert_eq!(report.flagged_hosts_since(None).count(), 2);
     }
 }

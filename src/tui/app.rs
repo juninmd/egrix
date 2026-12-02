@@ -112,6 +112,26 @@ impl App {
         PERIODS[self.period].0.is_none_or(|n| day >= self.report.today - n)
     }
 
+    pub fn period_days(&self) -> Option<i64> {
+        PERIODS[self.period].0
+    }
+
+    pub fn secrets_in_period(&self) -> impl Iterator<Item = &Secret> {
+        self.report.secrets_since(self.period_days())
+    }
+
+    pub fn hosts_in_period(&self) -> impl Iterator<Item = &Host> {
+        self.report.hosts_since(self.period_days())
+    }
+
+    pub fn open_secrets(&self) -> impl Iterator<Item = &Secret> {
+        self.report.open_secrets_since(self.period_days())
+    }
+
+    pub fn flagged_hosts(&self) -> impl Iterator<Item = &Host> {
+        self.report.flagged_hosts_since(self.period_days())
+    }
+
     fn matches(&self, fields: &[&str]) -> bool {
         let needle = self.filter.to_lowercase();
         needle.is_empty() || fields.iter().any(|f| f.to_lowercase().contains(&needle))
