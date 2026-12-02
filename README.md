@@ -130,6 +130,7 @@ egrix baseline                    # accept what is there; fail only on new findi
 | Agent | Location |
 | --- | --- |
 | Claude Code | `~/.claude/projects` |
+| Codex CLI | `~/.codex/sessions` |
 | Gemini CLI | `~/.gemini/tmp`, `~/.gemini/history` |
 | GitHub Copilot CLI | `~/.copilot/session-state`, `~/.copilot/logs` |
 | Antigravity | `~/.gemini/antigravity` |

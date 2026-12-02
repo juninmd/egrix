@@ -38,7 +38,8 @@ pub fn excerpt(file: &Path, line: usize, needle: &str, rules: &RuleSet, radius: 
 /// Role and readable text of one transcript line.
 fn flatten(raw: &str) -> (String, String) {
     let Ok(value) = serde_json::from_str::<Value>(raw) else { return (String::new(), raw.to_string()) };
-    let message = value.get("message").unwrap_or(&value);
+    // Claude keeps the turn in `message`; Codex rollouts keep it in `payload`.
+    let message = value.get("message").or_else(|| value.get("payload")).unwrap_or(&value);
     let role = ["role", "type", "kind"]
         .iter()
         .find_map(|k| message.get(k).or_else(|| value.get(k)).and_then(Value::as_str))
@@ -67,6 +68,7 @@ fn collect(value: &Value, wanted: bool, out: &mut Vec<String>) {
         "description",
         "file_path",
         "body",
+        "arguments",
     ];
     const SKIP: &[&str] = &["type", "id", "tool_use_id", "name", "role", "uuid", "signature"];
     match value {
@@ -100,6 +102,14 @@ mod tests {
         let raw = r#"{"type":"assistant","uuid":"abc","cwd":"/x","message":{"role":"assistant","content":[{"type":"text","text":"hello"},{"type":"tool_use","input":{"command":"ls -la"}}]}}"#;
         assert_eq!(flatten(raw), ("assistant".into(), "hello ⏎ ls -la".into()));
         assert_eq!(flatten("plain log line").1, "plain log line");
+    }
+
+    #[test]
+    fn flattens_codex_rollout_lines_from_the_payload() {
+        let message = r#"{"timestamp":"2026-11-27T09:01:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"ship it"}]}}"#;
+        assert_eq!(flatten(message), ("user".into(), "ship it".into()));
+        let call = r#"{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"ls\"]}"}}"#;
+        assert!(flatten(call).1.contains("ls"), "{}", flatten(call).1);
     }
 
     #[test]
