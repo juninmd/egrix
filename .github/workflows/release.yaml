@@ -1,5 +1,8 @@
 name: Release
 
+# Keep this filename as release.yaml. The crates.io Trusted Publishing config
+# for juninmd/egrix matches it exactly; a rename makes publish-crate a no-op.
+
 on:
   push:
     branches:
