@@ -92,7 +92,9 @@ revokes nothing.
 
 ## The dashboard
 
-Run `egrix` in a terminal. Three screens, one key each.
+Run `egrix` in a terminal. Three screens, one key each. The first frame shows
+up right away and counts the transcripts as the scan reads them; `q` or `ctrl-c`
+stops a long scan before the dashboard opens.
 
 | Key | Where | What it does |
 | --- | --- | --- |

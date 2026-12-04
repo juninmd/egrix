@@ -87,8 +87,9 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(env: Env) -> Self {
-        let report = scan::scan(&env, &Options::default());
+    /// `report` is the result of the scan `tui` runs while the first frame is
+    /// already on screen.
+    pub fn new(env: Env, report: Report) -> Self {
         Self {
             env,
             report,

@@ -54,6 +54,12 @@ pub struct Options {
 }
 
 pub fn scan(env: &Env, opts: &Options) -> Report {
+    scan_with(env, opts, &mut |_, _| {})
+}
+
+/// Same scan, calling `progress(done, total)` before each transcript is read so
+/// a caller with a screen can show that work is happening.
+pub fn scan_with(env: &Env, opts: &Options, progress: &mut dyn FnMut(usize, usize)) -> Report {
     let today = time::today();
     let transcripts = sources::discover(&env.paths.home, opts.agent);
     let mut agents: Vec<Agent> = transcripts.iter().map(|t| t.agent).collect();
@@ -68,9 +74,11 @@ pub fn scan(env: &Env, opts: &Options) -> Report {
         secret_index: HashMap::new(),
         hosts: HashMap::new(),
     };
-    for transcript in &transcripts {
+    for (done, transcript) in transcripts.iter().enumerate() {
+        progress(done, transcripts.len());
         collector.read(transcript);
     }
+    progress(transcripts.len(), transcripts.len());
     let (secrets, hosts) = collector.finish(today);
     Report { scanned_files: transcripts.len(), agents, today, secrets, hosts }
 }
@@ -235,5 +243,33 @@ impl Collector<'_> {
             .collect();
         hosts.sort_by(|a, b| (a.verdict, b.occurrences, &a.host).cmp(&(b.verdict, a.occurrences, &b.host)));
         (self.secrets, hosts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hosts::HostLists;
+    use crate::paths::Paths;
+
+    #[test]
+    fn progress_is_reported_for_every_transcript_and_at_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join(".claude/projects/demo");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("a.jsonl"), "{\"type\":\"user\"}\n").unwrap();
+        std::fs::write(project.join("b.jsonl"), "{\"type\":\"user\"}\n").unwrap();
+        let env = Env {
+            paths: Paths { home: dir.path().to_path_buf(), config: dir.path().join("config"), data: dir.path().join("data") },
+            rules: RuleSet::bundled(),
+            hosts: HostLists::default(),
+            state: State::default(),
+        };
+
+        let mut seen = Vec::new();
+        let report = scan_with(&env, &Options::default(), &mut |done, total| seen.push((done, total)));
+
+        assert_eq!(report.scanned_files, 2);
+        assert_eq!(seen, [(0, 2), (1, 2), (2, 2)]);
     }
 }
