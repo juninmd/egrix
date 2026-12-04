@@ -98,11 +98,15 @@ pub fn egress(r: &Report, all: bool, st: Style) -> String {
     out
 }
 
+/// Heading for false positives. Compared as a whole string: a repository whose
+/// name merely starts with the same word must not collect them.
+const IGNORED_GROUP: &str = "ignored (false positives)";
+
 fn secret_rows(secrets: &[&Secret], group: Group, r: &Report, st: Style, reveal: bool) -> String {
     let mut out = String::new();
     let mut keys: Vec<String> = Vec::new();
     for s in secrets {
-        let k = if s.progress.ignored { "ignored (false positives)".to_string() } else { group.key(s) };
+        let k = if s.progress.ignored { IGNORED_GROUP.to_string() } else { group.key(s) };
         if !keys.contains(&k) {
             keys.push(k);
         }
@@ -110,7 +114,7 @@ fn secret_rows(secrets: &[&Secret], group: Group, r: &Report, st: Style, reveal:
     let rule_w = secrets.iter().map(|s| s.rule.len()).max().unwrap_or(0);
     for key in keys {
         let members: Vec<&&Secret> =
-            secrets.iter().filter(|s| if s.progress.ignored { key.starts_with("ignored") } else { group.key(s) == key }).collect();
+            secrets.iter().filter(|s| if s.progress.ignored { key == IGNORED_GROUP } else { group.key(s) == key }).collect();
         let remote = (group == Group::Repo).then(|| members[0].location.repo.as_ref().and_then(|x| x.remote.clone())).flatten();
         let _ = writeln!(out, "{}{}", st.bold(&key), remote.map(|x| st.dim(&format!("  {x}"))).unwrap_or_default());
         for s in members {
@@ -234,4 +238,43 @@ fn excerpt_block(lines: &[ExcerptLine], st: Style) -> String {
 
 fn yes_no(b: bool) -> String {
     if b { "yes" } else { "no" }.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Agent, Location, Progress, Repo};
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    fn secret(id: &str, repo: &str, ignored: bool) -> Secret {
+        let repo = Repo { name: repo.into(), path: format!("/src/{repo}"), remote: None };
+        Secret {
+            id: id.into(),
+            rule: "rule".into(),
+            severity: Severity::High,
+            preview: "****".into(),
+            value: None,
+            location: Location { agent: Agent::Claude, file: PathBuf::from("a.jsonl"), line: 1, repo: Some(repo), branch: None, day: 0 },
+            files: BTreeSet::new(),
+            occurrences: 1,
+            new: false,
+            progress: Progress { rotated: false, masked: false, ignored },
+        }
+    }
+
+    #[test]
+    fn ignored_secrets_stay_under_their_own_heading() {
+        // A repository whose name starts with "ignored" must not collect the
+        // false positives of other repositories.
+        let open = secret("aaaaaaaa00000001", "ignored-tools", false);
+        let false_positive = secret("bbbbbbbb00000002", "api", true);
+        let report = Report::default();
+        let out = secret_rows(&[&open, &false_positive], Group::Repo, &report, Style::detect(), false);
+
+        let (before, after) = out.split_once(IGNORED_GROUP).expect("the false positives get their own heading");
+        assert!(before.contains("aaaaaaaa"), "{out}");
+        assert!(!before.contains("bbbbbbbb"), "{out}");
+        assert!(after.contains("bbbbbbbb"), "{out}");
+    }
 }
