@@ -9,7 +9,7 @@ use crate::model::Secret;
 use crate::paths::Paths;
 use crate::rules::{self, RuleSet};
 use crate::state::{self, Edit, Masked, State};
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Path, PathBuf};
 
 pub fn marker(id: &str) -> String {
@@ -106,14 +106,21 @@ pub fn unmask(rules: &RuleSet, state: &mut State, id: &str) -> Result<usize> {
                 continue;
             }
         };
-        let Some(original) = original_text(rules, &backup, id) else { continue };
         let Ok(current) = read(&edit.file) else { continue };
-        if current.contains(&marker) {
-            match write(&edit.file, &current.replace(&marker, original)) {
-                Ok(()) => restored += 1,
-                Err(e) => {
-                    failure.get_or_insert(e);
-                }
+        if !current.contains(&marker) {
+            continue;
+        }
+        // The marker is still in the file, so the record must stay until the
+        // original text is back. Dropping it here would leave `[REDACTED:…]` in
+        // the transcript for good, with the backup deleted.
+        let Some(original) = original_text(rules, &backup, id) else {
+            failure.get_or_insert(anyhow!("{}: the backup no longer contains the secret, so it cannot be restored", edit.file.display()));
+            continue;
+        };
+        match write(&edit.file, &current.replace(&marker, original)) {
+            Ok(()) => restored += 1,
+            Err(e) => {
+                failure.get_or_insert(e);
             }
         }
     }
@@ -195,6 +202,32 @@ mod tests {
     fn replaces_only_standalone_occurrences() {
         let (out, n) = replace("key=s3cretvalue and fn s3cretvalueHandler()", "s3cretvalue", "[X]");
         assert_eq!((out.as_str(), n), ("key=[X] and fn s3cretvalueHandler()", 1));
+    }
+
+    #[test]
+    fn undo_keeps_the_record_when_the_original_cannot_be_recovered() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.jsonl");
+        let backup = dir.path().join("backup.jsonl");
+        let id = "0123456789abcdef";
+        std::fs::write(&file, format!("token {}\n", marker(id))).unwrap();
+        // The backup no longer holds a secret the rules find, e.g. the rule was removed.
+        std::fs::write(&backup, "nothing secret here\n").unwrap();
+        let mut state = State::default();
+        state.masked.insert(
+            id.to_string(),
+            state::Masked {
+                rule: "test-token".into(),
+                severity: Severity::High,
+                preview: "****".into(),
+                location: Location { agent: Agent::Claude, file: file.clone(), line: 1, repo: None, branch: None, day: 0 },
+                edits: vec![state::Edit { file: file.clone(), backup }],
+            },
+        );
+
+        assert!(unmask(&RuleSet::bundled(), &mut state, id).is_err());
+        assert!(state.masked.contains_key(id), "the record is kept so a retry can finish");
+        assert!(read(&file).unwrap().contains(&marker(id)), "the marker is not removed without the original");
     }
 
     #[test]
