@@ -4,17 +4,25 @@
 mod app;
 mod ui;
 
-use crate::scan::Env;
+use crate::model::Report;
+use crate::scan::{self, Env, Options};
 use anyhow::Result;
 use app::{App, Modal, Tab};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::DefaultTerminal;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, TryRecvError};
+use std::sync::Arc;
+use std::time::Duration;
 
 pub fn run() -> Result<ExitCode> {
     let env = Env::load()?;
-    let mut app = App::new(env);
     let mut terminal = ratatui::init();
-    let outcome = (|| -> Result<()> {
+    let outcome = (|| -> Result<ExitCode> {
+        let Some(mut app) = boot(&mut terminal, env)? else {
+            return Ok(ExitCode::SUCCESS);
+        };
         while !app.quit {
             terminal.draw(|frame| ui::draw(frame, &app))?;
             if let Event::Key(key) = event::read()? {
@@ -25,15 +33,51 @@ pub fn run() -> Result<ExitCode> {
                 }
             }
         }
-        Ok(())
+        Ok(ExitCode::from(u8::from(app.report.has_new_findings())))
     })();
     ratatui::restore();
-    outcome?;
-    Ok(ExitCode::from(u8::from(app.report.has_new_findings())))
+    outcome
+}
+
+/// The first frame: the scan reads the whole history and that can take minutes,
+/// so it runs on another thread while the terminal shows how far it got. Quitting
+/// here leaves the scan behind and exits.
+fn boot(terminal: &mut DefaultTerminal, env: Env) -> Result<Option<App>> {
+    let done = Arc::new(AtomicUsize::new(0));
+    let total = Arc::new(AtomicUsize::new(0));
+    let (sender, receiver) = mpsc::channel::<(Env, Report)>();
+    let (files_done, files_total) = (Arc::clone(&done), Arc::clone(&total));
+    std::thread::spawn(move || {
+        let report = scan::scan_with(&env, &Options::default(), &mut |done, all| {
+            files_done.store(done, Ordering::Relaxed);
+            files_total.store(all, Ordering::Relaxed);
+        });
+        // The environment comes back with the report: the dashboard needs it.
+        let _ = sender.send((env, report));
+    });
+    loop {
+        terminal.draw(|frame| ui::draw_boot(frame, done.load(Ordering::Relaxed), total.load(Ordering::Relaxed)))?;
+        match receiver.try_recv() {
+            Ok((env, report)) => return Ok(Some(App::new(env, report))),
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => anyhow::bail!("the scan stopped before it finished"),
+        }
+        if event::poll(Duration::from_millis(100))? {
+            if let Event::Key(key) = event::read()? {
+                if key.kind == KeyEventKind::Press && (ctrl_c(&key) || matches!(key.code, KeyCode::Char('q') | KeyCode::Esc)) {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+}
+
+fn ctrl_c(key: &KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c')
 }
 
 fn on_key(app: &mut App, key: KeyEvent) -> Result<()> {
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+    if ctrl_c(&key) {
         app.quit = true;
         return Ok(());
     }

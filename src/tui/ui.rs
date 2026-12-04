@@ -4,7 +4,7 @@ use super::app::{App, Modal, Tab, View, PERIODS};
 use crate::model::{Host, Secret, Severity, Verdict};
 use crate::report::{plural, repo_label};
 use crate::time;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
@@ -56,6 +56,27 @@ fn cell(text: &str, width: usize) -> String {
     } else {
         format!("{}…", text.chars().take(width.saturating_sub(1)).collect::<String>())
     }
+}
+
+/// The frame shown while the scan runs, before the dashboard exists.
+pub fn draw_boot(frame: &mut Frame, done: usize, total: usize) {
+    let width = 46u16.min(frame.area().width.saturating_sub(2));
+    let [_, middle, _] = Layout::vertical([Constraint::Fill(1), Constraint::Length(5), Constraint::Fill(1)]).areas(frame.area());
+    let [middle] = Layout::horizontal([Constraint::Length(width)]).flex(ratatui::layout::Flex::Center).areas(middle);
+    let filled = (done * 20).checked_div(total).unwrap_or(0).min(20);
+    let bar = format!("{}{}", "#".repeat(filled), "-".repeat(20 - filled));
+    let lines = vec![
+        Line::from(bold(" egrix ", ACCENT)),
+        Line::default(),
+        Line::from(plain(if total == 0 {
+            "Looking for agent transcripts…".to_string()
+        } else {
+            format!("[{bar}]  reading {done} of {total}")
+        })),
+        Line::from(dim("q or ctrl-c stops")),
+    ];
+    let block = Block::default().borders(Borders::ALL).border_style(fg(DIM));
+    frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center).block(block), middle);
 }
 
 pub fn draw(frame: &mut Frame, app: &App) {
