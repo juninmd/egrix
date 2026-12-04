@@ -64,11 +64,14 @@ mod tests {
 
     #[test]
     fn xdg_values_must_be_absolute() {
-        let home = Path::new("/home/me");
-        assert_eq!(xdg_dir(Some("relative/dir".into()), home, &[".config"]), PathBuf::from("/home/me/.config"));
-        assert_eq!(xdg_dir(Some("".into()), home, &[".config"]), PathBuf::from("/home/me/.config"));
-        assert_eq!(xdg_dir(None, home, &[".local", "share"]), PathBuf::from("/home/me/.local/share"));
-        assert_eq!(xdg_dir(Some("/custom".into()), home, &[".config"]), PathBuf::from("/custom"));
+        // `temp_dir` is absolute on every platform, so the test does not depend on
+        // what a bare "/custom" means on Windows.
+        let home = std::env::temp_dir().join("me");
+        let custom = std::env::temp_dir().join("custom");
+        assert_eq!(xdg_dir(Some("relative/dir".into()), &home, &[".config"]), home.join(".config"));
+        assert_eq!(xdg_dir(Some("".into()), &home, &[".config"]), home.join(".config"));
+        assert_eq!(xdg_dir(None, &home, &[".local", "share"]), home.join(".local").join("share"));
+        assert_eq!(xdg_dir(Some(custom.clone().into()), &home, &[".config"]), custom);
     }
 
     #[test]
