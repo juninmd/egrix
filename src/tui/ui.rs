@@ -15,6 +15,9 @@ const BAD: Color = Color::Red;
 const WARN: Color = Color::Yellow;
 const GOOD: Color = Color::Green;
 const DIM: Color = Color::DarkGray;
+/// Heading for false positives. Matched as a whole string, never by prefix, so
+/// a repository named `ignored-…` keeps its own findings.
+const IGNORED: &str = "ignored (false positives)";
 
 fn fg(color: Color) -> Style {
     Style::default().fg(color)
@@ -235,14 +238,14 @@ fn draw_secrets(frame: &mut Frame, app: &App, area: Rect) {
     let (mut lines, mut selected, mut last) = (Vec::new(), None, None::<String>);
     for (n, &i) in rows.iter().enumerate() {
         let s = &app.report.secrets[i];
-        let key = if s.progress.ignored { "ignored (false positives)".to_string() } else { app.group.key(s) };
+        let key = if s.progress.ignored { IGNORED.to_string() } else { app.group.key(s) };
         if last.as_ref() != Some(&key) {
             let members = rows.iter().filter(|&&j| {
                 let o = &app.report.secrets[j];
                 if o.progress.ignored {
-                    key.starts_with("ignored")
+                    key == IGNORED
                 } else {
-                    !key.starts_with("ignored") && app.group.key(o) == key
+                    app.group.key(o) == key
                 }
             });
             lines.push(Line::from(vec![
