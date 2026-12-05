@@ -143,7 +143,10 @@ impl RuleSet {
             for caps in rule.re.captures_iter(line) {
                 let Some(m) = caps.get(rule.capture) else { continue };
                 let value = m.as_str();
-                if rule.min_entropy > 0.0 && entropy(value) < rule.min_entropy {
+                // An empty capture is not a secret. It would also make
+                // `fix::replace` loop forever, since an empty needle matches
+                // at every position without advancing.
+                if value.is_empty() || (rule.min_entropy > 0.0 && entropy(value) < rule.min_entropy) {
                     continue;
                 }
                 if !hits.iter().any(|h| h.value.contains(value) || value.contains(h.value)) {
@@ -300,6 +303,14 @@ mod tests {
         assert!(!out.contains("AKIAIOSFODNN7EXAMPLE"));
         let pem = set.redact("a -----BEGIN RSA PRIVATE KEY-----\\nMIIbody\\n-----END RSA PRIVATE KEY----- b");
         assert_eq!(pem, "a [private key hidden] b");
+    }
+
+    #[test]
+    fn empty_captures_are_not_secrets() {
+        let user = parse("[[rules]]\nid='maybe'\npattern='token=(\\w*)'\ncapture=1", "t").unwrap();
+        let set = RuleSet::build(Vec::new(), user, Vec::new());
+        assert!(set.find("token=").is_empty());
+        assert_eq!(set.find("token=abc").len(), 1);
     }
 
     #[test]
