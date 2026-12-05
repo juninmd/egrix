@@ -87,7 +87,15 @@ fn window(text: &str, needle: &str) -> String {
     if chars.len() <= WIDTH {
         return text.to_string();
     }
-    let at = text.to_lowercase().find(&needle.to_lowercase()).filter(|_| !needle.is_empty()).map_or(0, |b| text[..b].chars().count());
+    // ASCII case folding keeps byte offsets aligned with `text`. Full Unicode
+    // lowercasing can change a string's byte length (`İ` grows from 2 to 3
+    // bytes), which pushed the offset past the end of the text or into the
+    // middle of a character.
+    let at = text
+        .to_ascii_lowercase()
+        .find(&needle.to_ascii_lowercase())
+        .filter(|_| !needle.is_empty())
+        .map_or(0, |b| text[..b].chars().count());
     let start = at.saturating_sub(WIDTH / 3).min(chars.len() - WIDTH);
     let body: String = chars[start..start + WIDTH].iter().collect();
     format!("{}{body}{}", if start > 0 { "…" } else { "" }, if start + WIDTH < chars.len() { "…" } else { "" })
@@ -118,5 +126,14 @@ mod tests {
         let w = window(&text, "needle");
         assert!(w.contains("NEEDLE") && w.chars().count() <= WIDTH + 2);
         assert_eq!(window("short", "x"), "short");
+    }
+
+    #[test]
+    fn window_survives_text_whose_lowercase_is_longer() {
+        // `İ` lowercases to a longer string; the needle must still be found in
+        // the original text without slicing it at a wrong byte offset.
+        let text = format!("{}{}{}", "İ".repeat(100), "€".repeat(100), "host.example.com");
+        let w = window(&text, "host.example.com");
+        assert!(w.contains("host.example.com"), "{w}");
     }
 }

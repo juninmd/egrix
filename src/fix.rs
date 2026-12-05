@@ -154,6 +154,9 @@ fn original_text<'a>(rules: &RuleSet, backup: &'a str, id: &str) -> Option<&'a s
 /// identifier characters is left alone, so masking a short secret cannot mangle
 /// an unrelated word that happens to contain it.
 fn replace(content: &str, value: &str, marker: &str) -> (String, usize) {
+    if value.is_empty() {
+        return (content.to_string(), 0);
+    }
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     let mut out = String::with_capacity(content.len());
     let (mut cursor, mut count) = (0, 0);
@@ -228,6 +231,11 @@ mod tests {
         assert!(unmask(&RuleSet::bundled(), &mut state, id).is_err());
         assert!(state.masked.contains_key(id), "the record is kept so a retry can finish");
         assert!(read(&file).unwrap().contains(&marker(id)), "the marker is not removed without the original");
+    }
+
+    #[test]
+    fn an_empty_value_is_never_replaced() {
+        assert_eq!(replace("abc", "", "[X]"), ("abc".to_string(), 0));
     }
 
     #[test]
