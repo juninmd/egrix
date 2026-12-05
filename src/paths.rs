@@ -21,13 +21,7 @@ impl Paths {
             .or_else(|| env::var_os("USERPROFILE"))
             .map(PathBuf::from)
             .context("cannot find your home directory (HOME is not set)")?;
-        let base = |var: &str, fallback: &[&str]| {
-            env::var_os(var)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| fallback.iter().fold(home.clone(), |p, s| p.join(s)))
-                .join("egrix")
-        };
+        let base = |var: &str, fallback: &[&str]| xdg_dir(env::var_os(var), &home, fallback).join("egrix");
         Ok(Self { config: base("XDG_CONFIG_HOME", &[".config"]), data: base("XDG_DATA_HOME", &[".local", "share"]), home })
     }
 
@@ -53,9 +47,32 @@ impl Paths {
     }
 }
 
+/// The `XDG_*` directory when it holds an absolute path, else the fallback
+/// under the home directory. The XDG spec says a relative value is invalid and
+/// must be ignored; honoring it would write egrix's files relative to whatever
+/// directory it was started in.
+fn xdg_dir(value: Option<std::ffi::OsString>, home: &Path, fallback: &[&str]) -> PathBuf {
+    match value.map(PathBuf::from).filter(|p| p.is_absolute()) {
+        Some(dir) => dir,
+        None => fallback.iter().fold(home.to_path_buf(), |p, s| p.join(s)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xdg_values_must_be_absolute() {
+        // `temp_dir` is absolute on every platform, so the test does not depend on
+        // what a bare "/custom" means on Windows.
+        let home = std::env::temp_dir().join("me");
+        let custom = std::env::temp_dir().join("custom");
+        assert_eq!(xdg_dir(Some("relative/dir".into()), &home, &[".config"]), home.join(".config"));
+        assert_eq!(xdg_dir(Some("".into()), &home, &[".config"]), home.join(".config"));
+        assert_eq!(xdg_dir(None, &home, &[".local", "share"]), home.join(".local").join("share"));
+        assert_eq!(xdg_dir(Some(custom.clone().into()), &home, &[".config"]), custom);
+    }
 
     #[test]
     fn tilde_display_uses_forward_slashes_inside_the_home() {
