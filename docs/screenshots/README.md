@@ -1,33 +1,38 @@
 # Dashboard screenshots
 
-Captured on Windows 11 (Windows Terminal via ConPTY, 120x36) from a release
-build of `main` after PRs #4, #5, #6 and #7 were merged.
+Captured on Linux from a release build of `main` (v0.2.4), in a 128x34
+pseudo-terminal rendered by xterm.js in headless Chromium. `capture/` holds
+everything that made them, so they can be regenerated whenever the dashboard
+changes:
 
-The transcripts behind them live in a throwaway `HOME` with synthetic data:
+```sh
+docs/screenshots/capture/capture.sh   # needs cargo, python3, node, ffmpeg, Playwright
+```
 
-- two repositories, `shop-api` (Claude Code) and `billing` (Codex CLI);
-- fake GitHub tokens and an AWS key, shaped like real credentials but generated
-  for the fixture;
-- destinations `transfer.sh`, `file.io`, `paste.ee`, `185.220.101.7`,
-  `[2001:db8::7]` and one unknown internal host.
+The transcripts behind them live in a throwaway `HOME` built by
+`capture/fixture.py`, with synthetic data only:
+
+- three repositories: `shop-api` and `storefront` (Claude Code) and `billing`
+  (Codex CLI);
+- fake GitHub, AWS, Stripe and Slack tokens and a Postgres URL, generated at
+  random for the fixture and shaped like real ones so the rules match;
+- destinations `transfer.sh`, `file.io`, `paste.ee`, an ngrok tunnel,
+  `185.220.101.7`, `[2001:db8::7]` and two unknown hosts.
 
 No real credential or real transcript is in these images, and every value is
 shown through egrix's own redacted preview.
 
 | File | Shows |
 | --- | --- |
-| `dashboard-summary.png` | Summary, all time: 4 open secrets, 5 flagged hosts, 2 repositories |
-| `dashboard-summary-7-days.png` | Same data, 7-day period: 3 open secrets, 4 flagged hosts |
-| `dashboard-secrets.png` | Secrets grouped by repository, Codex finding selected |
-| `dashboard-secrets-masked.png` | After `egrix fix --yes`: masked, waiting for rotation |
-| `dashboard-egress.png` | Flagged and unknown destinations, IPv6 included |
+| `tour.gif` | Summary, a repository's secrets, a transcript, Egress, the period switch |
+| `filter.gif` | Filtering the secrets and switching the grouping |
+| `resolve.gif` | Rotating and masking one credential, then the Summary |
+| `dashboard-summary.png` | Summary, all time: 6 open secrets, 6 flagged hosts, 3 repositories |
+| `dashboard-summary-7-days.png` | Same data, 7-day period |
+| `dashboard-secrets.png` | Secrets grouped by repository, with the detail pane |
+| `dashboard-secrets-filter.png` | Secrets filtered by `token` |
 | `dashboard-transcript.png` | Read-only transcript excerpt around a sighting, redacted |
+| `dashboard-egress.png` | Flagged, unknown and allowed destinations, IPv6 included |
 | `dashboard-help.png` | The key map |
-| `dashboard-after-mask.png` | Summary after masking: "history not masked" reaches 0 |
-
-Regenerate them with a release binary:
-
-```sh
-cargo build --release --locked
-target/release/egrix   # dashboard in a terminal
-```
+| `dashboard-secrets-resolved.png` | A credential rotated and masked: resolved |
+| `dashboard-after-resolve.png` | Summary after resolving it: 5 open secrets |

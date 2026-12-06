@@ -34,7 +34,7 @@ once a day and, unless turned off, installs it after verifying its SHA-256.
 </p>
 
 <p align="center">
-  <sub>Captured on Windows against a synthetic HOME. Every value is shown as egrix's redacted preview.</sub>
+  <sub>Synthetic HOME, fake credentials. Every value is shown as egrix's redacted preview. More in <a href="#how-it-looks">How it looks</a>.</sub>
 </p>
 
 ## Updates
@@ -116,6 +116,43 @@ stops a long scan before the dashboard opens.
 
 `M` respects the active filter and period, and says how many secrets and files
 it will touch before doing anything.
+
+## How it looks
+
+Captured from v0.2.4 against a synthetic `HOME` with fake credentials; see
+[`docs/screenshots`](docs/screenshots) for the fixture and the script that
+regenerates them.
+
+**A tour.** Summary, a repository's secrets, the transcript around a leak,
+the outside hosts, then the period switch.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/juninmd/egrix/main/docs/screenshots/tour.gif" alt="Moving from the Summary to a repository's secrets, its transcript, the Egress screen and the 7-day period" width="100%">
+</p>
+
+**Fixing a leak.** `t` records the rotation, `m` masks the value in the
+transcript after a confirmation, and the Summary counts one secret fewer.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/juninmd/egrix/main/docs/screenshots/resolve.gif" alt="Marking an AWS key as rotated, masking it, and the Summary dropping to 5 open secrets" width="100%">
+</p>
+
+**Filtering and grouping.** `/` filters the list; `g` groups it by
+repository, remote, rule or agent.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/juninmd/egrix/main/docs/screenshots/filter.gif" alt="Filtering secrets by 'token', then grouping by remote, rule and agent" width="100%">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/juninmd/egrix/main/docs/screenshots/dashboard-transcript.png" alt="Transcript excerpt around a GitHub token, redacted" width="49%">
+  <img src="https://raw.githubusercontent.com/juninmd/egrix/main/docs/screenshots/dashboard-help.png" alt="The key map" width="49%">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/juninmd/egrix/main/docs/screenshots/dashboard-summary-7-days.png" alt="Summary for the last 7 days" width="49%">
+  <img src="https://raw.githubusercontent.com/juninmd/egrix/main/docs/screenshots/dashboard-secrets-resolved.png" alt="A credential rotated and masked, shown as resolved" width="49%">
+</p>
 
 ## Scripts, CI and agents
 
