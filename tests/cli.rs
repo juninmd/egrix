@@ -193,3 +193,65 @@ fn an_empty_home_is_clean() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(egrix(dir.path(), &["scan"]).status.code(), Some(0));
 }
+
+fn guard(home: &Path, agent: &str, event: &str) -> Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_egrix"))
+        .args(["guard", agent])
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(event.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn guard_blocks_a_claude_prompt_with_a_secret_and_never_prints_it() {
+    let home = tempfile::tempdir().unwrap();
+    let event = serde_json::json!({ "hook_event_name": "UserPromptSubmit", "prompt": format!("GH_TOKEN={}", token()) }).to_string();
+    let out = guard(home.path(), "claude", &event);
+    assert_eq!(out.status.code(), Some(0), "a hook answer exits 0 so the agent reads the JSON");
+    let text = stdout(&out);
+    let answer: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(answer["decision"], "block");
+    assert!(!text.contains(&token()) && !String::from_utf8_lossy(&out.stderr).contains(&token()));
+    assert!(!home.path().join(".config/egrix").exists(), "a hook writes nothing");
+}
+
+#[test]
+fn guard_answers_a_clean_prompt_with_nothing_and_bad_input_with_an_error() {
+    let home = tempfile::tempdir().unwrap();
+    let out = guard(home.path(), "claude", r#"{"hook_event_name":"UserPromptSubmit","prompt":"hello"}"#);
+    assert_eq!((out.status.code(), stdout(&out)), (Some(0), String::new()));
+    assert_eq!(guard(home.path(), "claude", "not json").status.code(), Some(2));
+}
+
+#[test]
+fn guard_uses_the_users_own_rules() {
+    let home = tempfile::tempdir().unwrap();
+    let rules = home.path().join(".config/egrix/rules");
+    fs::create_dir_all(&rules).unwrap();
+    fs::write(rules.join("mine.toml"), "[[rules]]\nid = 'acme-key'\npattern = 'acme_[0-9]{8}'\n").unwrap();
+    let event = r#"{"hookEventName":"PreInvocation","lastUserInput":"key acme_12345678"}"#;
+    let answer: serde_json::Value = serde_json::from_str(&stdout(&guard(home.path(), "antigravity", event))).unwrap();
+    assert_eq!(answer["terminationBehavior"], "terminate");
+}
+
+#[test]
+fn guard_prints_a_config_for_every_agent() {
+    let home = tempfile::tempdir().unwrap();
+    for agent in ["claude", "copilot", "antigravity"] {
+        let out = egrix(home.path(), &["guard", agent, "--print-config"]);
+        let config: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+        assert!(config.to_string().contains(&format!("egrix guard {agent}")), "{agent}");
+    }
+    let plugin = stdout(&egrix(home.path(), &["guard", "opencode", "--print-config"]));
+    assert!(plugin.contains("tool.execute.before") && plugin.contains("\"guard\", \"opencode\""));
+}

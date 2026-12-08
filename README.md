@@ -173,6 +173,36 @@ egrix baseline                    # accept what is there; fail only on new findi
 | `1` | new findings |
 | `2` | something went wrong |
 
+## Stop leaks before they happen
+
+`egrix guard` plugs the same rules into your agents' hooks, so a credential is
+stopped on the way in instead of found later:
+
+- a **prompt** that holds a credential is blocked (or redacted, where the agent
+  only allows that) before the model sees it;
+- a **tool call** that reads a credentials file (`.env`, `.env.*` but not
+  `.env.example`, SSH and PGP keys, `*.pem`/`*.key`, `~/.aws/credentials`,
+  `~/.docker/config.json`, `~/.kube/config`, `.npmrc`, `.netrc`, …) is denied,
+  whether it is a file read or a shell command such as `cat .env`.
+
+```sh
+egrix guard claude --print-config       # hooks + Read deny rules for settings.json
+egrix guard copilot --print-config      # ~/.copilot/hooks/egrix.json
+egrix guard antigravity --print-config  # ~/.gemini/config/hooks.json or .agents/hooks.json
+egrix guard opencode --print-config > ~/.config/opencode/plugins/egrix-guard.js
+```
+
+| Agent | Prompt with a secret | Tool reading a secrets file |
+| --- | --- | --- |
+| Claude Code | blocked (`UserPromptSubmit`) | denied (`PreToolUse` + `Read` deny rules) |
+| GitHub Copilot CLI | redacted (`userPromptTransformed`) | denied (`preToolUse`) |
+| opencode | redacted (`chat.message` plugin hook) | denied (`tool.execute.before`) |
+| Antigravity (`agy`) | model call stopped (`PreInvocation`) | denied (`PreToolUse`) |
+
+Your own rules in `~/.config/egrix/rules/` apply here too. A hook never
+touches the network or writes a file. See [docs/guard.md](https://github.com/juninmd/egrix/blob/main/docs/guard.md) for
+setup per agent and what each one can and cannot stop.
+
 ## What it reads
 
 | Agent | Location |
@@ -269,6 +299,7 @@ src/
   scan.rs       transcripts in, Report out
   sources.rs    where each agent keeps its history
   rules.rs      secret rules and matching
+  guard.rs      live answers to agent hooks
   hosts.rs      host extraction and verdicts
   git.rs        working directory to repository, without running git
   fix.rs        masking and undo
@@ -287,7 +318,9 @@ dashboard included, renders that same report.
 - Pattern matching finds known credential shapes. It misses secrets with no
   recognizable format and it can flag look-alikes; `i` or
   `egrix mark <id> --ignored` handles those.
-- It only sees what an agent wrote to disk.
+- It only sees what an agent wrote to disk. `egrix guard` catches a
+  credential before that, but only in agents that have hooks and only in the
+  shapes the rules know.
 - Transcripts larger than 50 MB are skipped.
 
 ## Development

@@ -7,6 +7,7 @@
 //! - `tui`: the dashboard. It calls the same core as the commands.
 //! - `report`: text, JSON and SARIF renderings of one `Report`.
 //! - `scan`: reads the transcripts and builds the `Report`.
+//! - `guard`: answers agent hooks live, with the same rules a scan uses.
 //! - `sources`, `git`, `rules`, `hosts`, `context`, `fix`: the pieces a scan
 //!   and its follow-up actions are made of. Each is pure or owns one kind of
 //!   I/O, and none depends on the layers above.
@@ -17,6 +18,7 @@ mod commands;
 mod context;
 mod fix;
 mod git;
+mod guard;
 mod hosts;
 mod model;
 mod paths;
@@ -36,9 +38,11 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let is_update = matches!(cli.command, Some(Command::Update { .. }));
+    // A hook runs on every prompt and tool call: it must stay fast and quiet,
+    // so it never starts the background update check.
+    let skip_update = matches!(cli.command, Some(Command::Update { .. } | Command::Guard { .. }));
     if let Ok(paths) = paths::Paths::from_env() {
-        if !is_update {
+        if !skip_update {
             update::on_startup(&paths);
         }
     }
@@ -62,6 +66,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Some(Command::Hosts { action }) => commands::hosts(&action),
         Some(Command::Rules { action }) => commands::rules(&action),
         Some(Command::Baseline { filter }) => commands::baseline(&filter),
+        Some(Command::Guard { agent, print_config }) => commands::guard(agent, print_config),
         Some(Command::Update { check, enable_auto, disable_auto, check_background }) => {
             let paths = paths::Paths::from_env()?;
             let opts = update::Options { check, enable_auto, disable_auto };

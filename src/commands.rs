@@ -3,13 +3,15 @@
 //! matching logic of its own.
 
 use crate::cli::{Filter, Group, HostsAction, Output, RulesAction};
+use crate::guard::{self, Hook};
 use crate::model::{Report, Secret};
 use crate::report::{self, plural, Style};
+use crate::rules::RuleSet;
 use crate::scan::{self, Env, Options};
 use crate::state::State;
 use crate::{context, fix, hosts, time};
 use anyhow::{bail, Context, Result};
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -262,4 +264,34 @@ fn confirm(question: &str) -> Result<bool> {
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
     Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+}
+
+pub fn guard(agent: Hook, print_config: bool) -> Result<ExitCode> {
+    if print_config {
+        print!("{}", guard_config(agent));
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).context("cannot read the hook event from stdin")?;
+    let event: serde_json::Value = serde_json::from_str(&input).context("the hook event on stdin is not JSON")?;
+    let paths = crate::paths::Paths::from_env()?;
+    let rules = RuleSet::load(&paths.rules_dir());
+    rules.warnings.iter().for_each(|w| eprintln!("egrix: warning: {w}"));
+    let answer = guard::answer(agent, &event, &rules);
+    if let Some(message) = answer.stderr {
+        eprintln!("{message}");
+    }
+    if let Some(out) = answer.stdout {
+        println!("{out}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn guard_config(agent: Hook) -> &'static str {
+    match agent {
+        Hook::Claude => include_str!("../assets/guard/claude-settings.json"),
+        Hook::Copilot => include_str!("../assets/guard/copilot-hooks.json"),
+        Hook::Opencode => include_str!("../assets/guard/opencode-plugin.js"),
+        Hook::Antigravity => include_str!("../assets/guard/antigravity-hooks.json"),
+    }
 }
