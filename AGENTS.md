@@ -22,6 +22,7 @@ src/
   scan.rs       transcripts entram, `Report` sai; não imprime nada
   sources.rs    onde cada agente guarda o histórico (adicionar agente = uma entrada em `roots`)
   rules.rs      regras de segredo, matching e redação (puro sobre texto)
+  guard.rs      resposta aos hooks dos agentes (`egrix guard`), puro sobre JSON
   hosts.rs      extração de hosts e veredito (flagged / unknown / allowed)
   git.rs        diretório de trabalho -> repositório, lendo `.git/config` sem rodar git
   fix.rs        mascaramento (`[REDACTED:<id>]`) e undo
@@ -34,12 +35,13 @@ src/
   report/       saídas text, json e sarif, todas do mesmo `Report`
   tui/          dashboard ratatui: app (estado), ui (desenho), mod (teclas)
 assets/rules/secrets.toml   regras embutidas no binário
+assets/guard/               configs de hook e plugin do opencode impressos por `egrix guard --print-config`
 tests/cli.rs                testes ponta a ponta do binário com HOME temporário
 docs/screenshots/           prints/GIFs do README e o script que os regenera
 ```
 
 Camadas, de fora para dentro: `cli`/`commands` e `tui` -> `report` -> `scan`
--> `sources`, `git`, `rules`, `hosts`, `context`, `fix` -> `model`, `state`,
+-> `guard`, `sources`, `git`, `rules`, `hosts`, `context`, `fix` -> `model`, `state`,
 `paths`, `time`. Uma camada não depende das que estão acima dela. O scan é uma
 função pura de arquivos para `Report`; toda saída, inclusive o dashboard,
 renderiza esse mesmo relatório.
@@ -76,7 +78,13 @@ cargo clippy --all-targets --no-default-features --locked -- -D warnings
 - Testes unitários ficam no próprio módulo (`#[cfg(test)] mod tests`); testes
   de CLI ficam em `tests/cli.rs` e usam `tempfile` para um HOME descartável.
 - Use `anyhow` para erros. Códigos de saída: `0` sem achados novos, `1` achados
-  novos, `2` erro. Não mude esse contrato.
+  novos, `2` erro. Não mude esse contrato. Exceção: `egrix guard` sai `0`
+  sempre que respondeu (a decisão vai no JSON, como os hooks exigem) e `2` em
+  erro.
+- `egrix guard` roda a cada prompt e tool call: nada de rede, nada de escrita
+  em disco e sem o update check em background. Formatos de hook de cada agente
+  ficam só em `guard.rs`, com teste; ao mudar um, confira a doc oficial
+  linkada em `docs/guard.md`.
 - Novas regras de segredo vão em `assets/rules/secrets.toml`, com teste.
 - Código, comentários, README e mensagens da CLI estão em inglês; siga o
   mesmo padrão.

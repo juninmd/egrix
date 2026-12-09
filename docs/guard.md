@@ -1,0 +1,139 @@
+# egrix guard: stop credentials before an agent sees them
+
+`egrix scan` finds credentials that already sit in agent transcripts.
+`egrix guard` runs inside the agent's own hooks and stops them earlier:
+
+1. **Prompts.** A prompt that holds a credential, by the same rules `egrix scan`
+   uses (bundled plus `~/.config/egrix/rules/*.toml`), is blocked or redacted
+   before the model receives it.
+2. **Tool calls.** A tool call is denied when one of its path arguments
+   (`file_path`, `filePath`, `path`, `Path`, …) or a word of its shell command
+   (`command`, `CommandLine`) names a file that usually holds credentials.
+
+The hook reads the agent's JSON event on stdin and prints the agent's own
+decision format on stdout. It never touches the network, writes no file and
+skips the update check, so it stays fast on every prompt.
+
+Exit code: `0` whenever egrix answered, blocked or not (agents only read the
+JSON on a zero exit); `2` on an error such as input that is not JSON. Claude
+Code, Copilot CLI and Antigravity treat a failing `PreToolUse` hook as a deny.
+
+## Files treated as credentials
+
+| Kind | Matches |
+| --- | --- |
+| Environment files | `.env`, `.env.*`, `*.env`; not `.env.example`, `.env.sample`, `.env.template`, `.env.dist`, `example.env`, `.envrc` |
+| SSH and PGP | anything under `.ssh/` except `*.pub`, `known_hosts`, `config`, `authorized_keys`; `id_rsa`, `id_ed25519`, …; anything under `.gnupg/` |
+| Key stores | `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.ppk`, `*.kdbx` |
+| Token files | `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `.pgpass`, `.htpasswd`, `.vault-token`, `credentials.json`, `application_default_credentials.json`, `secrets.json`, `secrets.y(a)ml` |
+| Cloud and registries | `.aws/credentials`, `.docker/config.json`, `.kube/config`, `gh/hosts.yml`, gcloud credential and token files, Azure token files |
+
+Shell commands are split into words, so `cat .env`, `source .env.local` and
+`curl -F f=@id_ed25519` are denied while `cp .env.example settings.txt` is not.
+Copying onto a protected name (`cp .env.example .env`) is denied too: the hook
+cannot tell a read from a write in a shell command.
+
+## Claude Code
+
+```sh
+egrix guard claude --print-config
+```
+
+Merge the output into `~/.claude/settings.json` (every project) or
+`.claude/settings.json` (one repository). It adds:
+
+- a `UserPromptSubmit` hook. On a credential it answers `decision: "block"`
+  with `suppressOriginalPrompt: true`, so the prompt is not processed and the
+  block message does not repeat it;
+- a `PreToolUse` hook on every tool, answering `permissionDecision: "deny"`
+  with a reason Claude reads;
+- `permissions.deny` rules such as `Read(.env)` and `Read(~/.aws/credentials)`.
+  Claude Code applies `Read` deny rules to Read, Grep, Glob and `@file`
+  mentions on its own, a second layer that does not depend on the hook.
+
+Limits, from Claude Code's documentation: a blocked prompt can still be
+written to the local transcript and prompt history. Run `egrix scan` and
+`egrix fix` to find and mask it there, and rotate the credential.
+
+## GitHub Copilot CLI
+
+```sh
+mkdir -p ~/.copilot/hooks
+egrix guard copilot --print-config > ~/.copilot/hooks/egrix.json
+```
+
+Or commit it as `.github/hooks/egrix.json` in a repository.
+
+- `preToolUse`: denies with `permissionDecision: "deny"`. Copilot sends
+  `toolArgs` as a JSON string; egrix parses it.
+- Prompts: Copilot CLI cannot block a prompt from a config-file hook. The
+  output of `userPromptSubmitted` command hooks is dropped (`modifiedPrompt`
+  works only for SDK hooks). egrix therefore answers `userPromptTransformed`
+  with `modifiedTransformedPrompt`, which the reference documents as replacing
+  the content sent to the model and stored in session history, with each
+  credential as `[REDACTED:<rule>]`. The reference does not say whether command
+  hooks may use it, so check that your version honors it: send a fake token and
+  look at the session. The `userPromptSubmitted` entry only logs a warning.
+- Copilot CLI also reads `.claude/settings.json` in a repository; egrix answers
+  that Claude-format input the Claude way.
+
+## opencode
+
+```sh
+mkdir -p ~/.config/opencode/plugins
+egrix guard opencode --print-config > ~/.config/opencode/plugins/egrix-guard.js
+```
+
+opencode has no command hooks, so egrix ships a small plugin (opencode V1
+plugin API, `@opencode-ai/plugin` 1.19) that calls `egrix guard opencode`:
+
+- `chat.message`: redacts credentials in the text parts of a new message
+  before it is stored and sent, and shows a toast;
+- `experimental.chat.messages.transform`: redacts the history sent on each
+  model call, older messages included;
+- `tool.execute.before`: throws, which refuses the tool call with egrix's reason.
+
+The plugin fails closed: if `egrix` cannot run, the message or tool call fails
+with the error. Set `EGRIX_BIN` if `egrix` is not on opencode's `PATH`.
+
+## Antigravity (`agy`)
+
+```sh
+egrix guard antigravity --print-config
+```
+
+Put the output in `~/.gemini/config/hooks.json` (every workspace) or
+`.agents/hooks.json` (one workspace), merging with any hooks already there.
+
+- Antigravity has no prompt-submit hook. `PreInvocation` runs before every
+  model call with the latest prompt in `lastUserInput`; on a credential egrix
+  answers `terminationBehavior: "terminate"` with an error message, so the call
+  never happens.
+- `PreToolUse`: answers `decision: "deny"` for a credentials file (for example
+  `read_file` with `Path`, `run_command` with `CommandLine`) and
+  `decision: "allow"` otherwise, which hands the call to the normal permission
+  flow.
+
+Because `PreInvocation` stops every call while the last prompt holds the
+credential, send a new prompt without it to continue.
+
+## What this cannot do
+
+- Rules find known credential shapes. A password with no recognizable shape
+  goes through.
+- A hook sees only what the agent shows it. Secrets that reach the model
+  another way (an MCP tool's output, a file read by a tool the path check does
+  not understand) are caught later by `egrix scan`, not here.
+- A blocked or redacted prompt can still land in local history depending on
+  the agent. Rotate a credential you pasted, then mask it with `egrix fix`.
+
+## Sources
+
+Checked in December 2026:
+
+- Claude Code hooks reference: https://code.claude.com/docs/en/hooks
+- Claude Code permissions (`Read` deny rules): https://code.claude.com/docs/en/permissions
+- GitHub Copilot CLI hooks reference: https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-hooks-reference
+- GitHub Copilot CLI hooks tutorial: https://docs.github.com/en/copilot/tutorials/copilot-cli-hooks
+- opencode plugins (V1): https://opencode.ai/docs/plugins/ and the `@opencode-ai/plugin` type definitions
+- Antigravity hooks: https://antigravity.google/docs/hooks/

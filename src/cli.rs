@@ -1,5 +1,6 @@
 //! The command line, and nothing else: no behavior lives here.
 
+use crate::guard::Hook;
 use crate::model::Agent;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
@@ -94,6 +95,19 @@ pub enum Command {
     Baseline {
         #[command(flatten)]
         filter: Filter,
+    },
+    /// Answer an AI agent's hook: block prompts that carry secrets and tool calls that read credential files
+    #[command(
+        long_about = "Answer an AI agent's hook: block prompts that carry secrets and tool calls that read credential files.\n\nReads the hook's JSON event on stdin and prints the agent's own decision format on stdout. Run it from the agent's hook configuration; `--print-config` prints one to start from.",
+        after_help = "Exit codes: 0 the hook was answered (blocked or not, as the printed JSON says), 2 error. Most agents treat an error as a block."
+    )]
+    Guard {
+        /// The agent whose hook is calling
+        #[arg(value_enum)]
+        agent: Hook,
+        /// Print the hook configuration (or plugin) to install for this agent, and exit
+        #[arg(long)]
+        print_config: bool,
     },
     /// Check for a newer egrix, or install it
     Update {

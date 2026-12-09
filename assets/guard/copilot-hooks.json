@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "hooks": {
+    "userPromptTransformed": [
+      { "type": "command", "bash": "egrix guard copilot", "powershell": "egrix guard copilot", "timeoutSec": 10 }
+    ],
+    "userPromptSubmitted": [
+      { "type": "command", "bash": "egrix guard copilot", "powershell": "egrix guard copilot", "timeoutSec": 10 }
+    ],
+    "preToolUse": [
+      { "type": "command", "bash": "egrix guard copilot", "powershell": "egrix guard copilot", "timeoutSec": 10 }
+    ]
+  }
+}

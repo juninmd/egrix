@@ -1,0 +1,14 @@
+{
+  "egrix-guard": {
+    "enabled": true,
+    "PreInvocation": [
+      { "type": "command", "command": "egrix guard antigravity", "timeout": 10 }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [{ "type": "command", "command": "egrix guard antigravity", "timeout": 10 }]
+      }
+    ]
+  }
+}
