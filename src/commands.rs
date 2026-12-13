@@ -163,12 +163,19 @@ pub fn mark(id: &str, rotated: bool, ignored: bool, clear: bool) -> Result<ExitC
 
 pub fn verify(id: Option<&str>, all: bool, filter: &Filter) -> Result<ExitCode> {
     let (_, report) = load(filter)?;
-    let targets: Vec<&Secret> = match id {
-        Some(id) => vec![find_secret(&report, id)?],
-        None => report.open_secrets().filter(|s| s.value.as_deref().is_some_and(|v| verify::provider(&s.rule, v).is_some())).collect(),
+    let checkable = |s: &&Secret| s.value.as_deref().is_some_and(|v| verify::provider(&s.rule, v).is_some());
+    let (targets, skipped): (Vec<&Secret>, usize) = match id {
+        Some(id) => (vec![find_secret(&report, id)?], 0),
+        None => {
+            let open: Vec<&Secret> = report.open_secrets().collect();
+            let targets: Vec<&Secret> = open.iter().copied().filter(checkable).collect();
+            let skipped = open.len() - targets.len();
+            (targets, skipped)
+        }
     };
+    let rest = if skipped > 0 { format!("; {} not checkable, rotate those to be safe", plural(skipped, "other")) } else { String::new() };
     if all && targets.is_empty() {
-        println!("No open secret here has a check.");
+        println!("No open secret here has a check{rest}.");
         return Ok(ExitCode::SUCCESS);
     }
     let mut valid = 0;
@@ -181,8 +188,8 @@ pub fn verify(id: Option<&str>, all: bool, filter: &Filter) -> Result<ExitCode> 
         let provider = s.value.as_deref().and_then(|v| verify::provider(&s.rule, v));
         println!("  {} {:<26} {:<14} {}", &s.id[..8], s.rule, outcome.label(), outcome.describe(provider));
     }
-    if targets.len() > 1 {
-        println!("{} checked, {} still valid.", plural(targets.len(), "secret"), valid);
+    if all {
+        println!("{} checked, {valid} still valid{rest}.", plural(targets.len(), "secret"));
     }
     Ok(ExitCode::from(u8::from(valid > 0)))
 }

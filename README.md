@@ -107,7 +107,8 @@ value goes to nobody else, is not logged and is not stored; egrix prints only
 `valid`, `invalid` or `unknown` with the reason. Supported today: GitHub,
 GitLab.com, OpenAI, Anthropic, OpenRouter, Hugging Face, Replicate, Groq, xAI,
 Stripe, Slack, Discord, Telegram, SendGrid, npm, Notion, DigitalOcean, Doppler
-and Airtable. Anything else is reported as not checkable. `verify` exits `1`
+and Airtable. Anything else is reported as not checkable (`--all` counts those).
+A generic `sk-` key goes to OpenAI only when its shape is one OpenAI issues. `verify` exits `1`
 when at least one credential is still valid.
 
 ## The dashboard
