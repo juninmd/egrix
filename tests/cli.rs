@@ -255,3 +255,16 @@ fn guard_prints_a_config_for_every_agent() {
     let plugin = stdout(&egrix(home.path(), &["guard", "opencode", "--print-config"]));
     assert!(plugin.contains("tool.execute.before") && plugin.contains("\"guard\", \"opencode\""));
 }
+
+#[test]
+fn verify_needs_a_target_and_sends_nothing_when_there_is_none() {
+    let home = home();
+    assert_eq!(egrix(home.path(), &["verify"]).status.code(), Some(2), "an id or --all is required");
+    let unknown = egrix(home.path(), &["verify", "ffffffff"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("no secret with id"));
+    // The only secret is in Claude's history: filtered out, there is nothing to ask.
+    let none = egrix(home.path(), &["verify", "--all", "--agent", "codex"]);
+    assert_eq!(none.status.code(), Some(0));
+    assert!(stdout(&none).contains("No open secret here has a check."), "{}", stdout(&none));
+}

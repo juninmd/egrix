@@ -11,6 +11,8 @@
 //! - `sources`, `git`, `rules`, `hosts`, `context`, `fix`: the pieces a scan
 //!   and its follow-up actions are made of. Each is pure or owns one kind of
 //!   I/O, and none depends on the layers above.
+//! - `verify`: asks a credential's provider whether it still works, only when
+//!   the user asks. The one network call besides the update check.
 //! - `model`, `state`, `paths`, `time`: shared types and persistence.
 
 mod cli;
@@ -31,6 +33,7 @@ mod time;
 #[cfg(feature = "tui")]
 mod tui;
 mod update;
+mod verify;
 
 use clap::Parser;
 use cli::{Cli, Command, Filter, Output};
@@ -63,6 +66,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Some(Command::Egress { filter, output, show, all }) => commands::egress(&filter, &output, show.as_deref(), all),
         Some(Command::Fix { filter, id, undo, yes }) => commands::fix(&filter, id.as_deref(), undo, yes),
         Some(Command::Mark { id, rotated, ignored, clear }) => commands::mark(&id, rotated, ignored, clear),
+        Some(Command::Verify { id, all, filter }) => commands::verify(id.as_deref(), all, &filter),
         Some(Command::Hosts { action }) => commands::hosts(&action),
         Some(Command::Rules { action }) => commands::rules(&action),
         Some(Command::Baseline { filter }) => commands::baseline(&filter),

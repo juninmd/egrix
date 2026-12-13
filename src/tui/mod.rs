@@ -25,6 +25,10 @@ pub fn run() -> Result<ExitCode> {
         };
         while !app.quit {
             terminal.draw(|frame| ui::draw(frame, &app))?;
+            if app.checking.is_some() {
+                app.run_check();
+                continue;
+            }
             if let Event::Key(key) = event::read()? {
                 if key.kind == KeyEventKind::Press {
                     if let Err(error) = on_key(&mut app, key) {
@@ -124,6 +128,7 @@ fn on_tab_key(app: &mut App, code: KeyCode) -> Result<()> {
         (Tab::Secrets, KeyCode::Char('u')) => app.unmask_selected()?,
         (Tab::Secrets, KeyCode::Char('U')) => app.ask_unmask_all(),
         (Tab::Secrets, KeyCode::Char('r')) => app.toggle_reveal(),
+        (Tab::Secrets, KeyCode::Char('v')) => app.ask_verify(),
         (Tab::Egress, KeyCode::Char('a')) => app.set_host(true)?,
         (Tab::Egress, KeyCode::Char('d')) => app.set_host(false)?,
         _ => {}

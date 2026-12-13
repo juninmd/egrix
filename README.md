@@ -6,7 +6,7 @@
   <a href="https://github.com/juninmd/egrix/actions/workflows/ci.yml"><img src="https://github.com/juninmd/egrix/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
   <a href="https://crates.io/crates/egrix"><img src="https://img.shields.io/crates/v/egrix?color=f97316" alt="crates.io"></a>
   <img src="https://img.shields.io/badge/rust-1.85%2B-f97316" alt="Rust 1.85+">
-  <img src="https://img.shields.io/badge/network-updates%20only-22d3ee" alt="Network: updates only">
+  <img src="https://img.shields.io/badge/network-updates%20%26%20opt--in%20checks-22d3ee" alt="Network: updates and opt-in checks">
   <img src="https://img.shields.io/badge/license-MIT-818cf8" alt="MIT">
 </p>
 
@@ -21,8 +21,11 @@ your home directory in plain text, for months.
 
 Then it helps you clean up. It runs on your machine, reads your transcripts without
 sending them anywhere, and redacts every value it prints unless you pass `--reveal`.
-The only network use is the update check: it asks GitHub for the latest release
-once a day and, unless turned off, installs it after verifying its SHA-256.
+The scan never touches the network. egrix goes online for two things only: the
+update check, which asks GitHub for the latest release once a day and, unless
+turned off, installs it after verifying its SHA-256; and `egrix verify` (`v` on
+the dashboard), which you run yourself to ask a credential's own provider
+whether it still works.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/juninmd/egrix/main/docs/screenshots/dashboard-summary.png" alt="The egrix dashboard on the Summary screen" width="100%">
@@ -90,6 +93,23 @@ egrix fix --id 3fa9c2d1
 A secret is resolved only when it is rotated **and** masked. Masking alone
 revokes nothing.
 
+Not sure a credential is still live? Ask the service that issued it:
+
+```sh
+egrix verify 3fa9c2d1     # one secret
+egrix verify --all        # every open secret that has a check
+```
+
+Each check is one read-only "who am I" request to the provider's official API
+(for example `api.github.com/user`, `api.openai.com/v1/models`, Slack's
+`auth.test`), over HTTPS, to a host fixed in the source, with redirects off. The
+value goes to nobody else, is not logged and is not stored; egrix prints only
+`valid`, `invalid` or `unknown` with the reason. Supported today: GitHub,
+GitLab.com, OpenAI, Anthropic, OpenRouter, Hugging Face, Replicate, Groq, xAI,
+Stripe, Slack, Discord, Telegram, SendGrid, npm, Notion, DigitalOcean, Doppler
+and Airtable. Anything else is reported as not checkable. `verify` exits `1`
+when at least one credential is still valid.
+
 ## The dashboard
 
 Run `egrix` in a terminal. Three screens, one key each. The first frame shows
@@ -108,7 +128,8 @@ stops a long scan before the dashboard opens.
 | `m` / `M` | Secrets | mask this one / everything in the list |
 | `u` / `U` | Secrets | undo the mask on this one / on everything in the list |
 | `i` | Secrets | mark a false positive |
-| `r` | Secrets | reveal the value, after a confirmation |
+| `r` | Secrets | show the value, after a confirmation; `r` again hides it |
+| `v` | Secrets | ask the provider whether the credential still works, after a confirmation |
 | `g` | Secrets | group by repository, remote, rule or agent |
 | `a` / `d` | Egress | allow or deny the host, for this and later scans |
 | `b` | everywhere | accept everything listed as the baseline |
@@ -305,6 +326,7 @@ src/
   fix.rs        masking and undo
   context.rs    readable transcript excerpts, redacted
   state.rs      what you already know and did
+  verify.rs     opt-in check with the credential's provider
   model.rs      the data everything else shares
   report/       text, JSON, SARIF
   tui/          app (state), ui (drawing), mod (keys)

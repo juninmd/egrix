@@ -4,6 +4,7 @@ use super::app::{App, Modal, Tab, View, PERIODS};
 use crate::model::{Host, Secret, Severity, Verdict};
 use crate::report::{plural, repo_label};
 use crate::time;
+use crate::verify::Outcome;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -293,7 +294,18 @@ fn draw_secrets(frame: &mut Frame, app: &App, area: Rect) {
         heading("Detail"),
         field("rule", vec![plain(s.rule.clone())]),
         field("severity", vec![colored(format!("{} {}", s.severity.glyph(), s.severity.name()), severity_color(s.severity))]),
-        field("value", vec![colored(app.display_value(s).to_string(), if revealed { BAD } else { Color::Reset })]),
+        field(
+            "value",
+            vec![
+                colored(app.display_value(s).to_string(), if revealed { BAD } else { Color::Reset }),
+                dim(match (s.value.is_some(), revealed) {
+                    (false, _) => "",
+                    (true, false) => "  r reveals",
+                    (true, true) => "  r hides",
+                }),
+            ],
+        ),
+        field("validity", validity(app, s)),
         field("agent", vec![plain(loc.agent.to_string())]),
         field(
             "repository",
@@ -333,6 +345,28 @@ fn draw_secrets(frame: &mut Frame, app: &App, area: Rect) {
         }));
     }
     draw_detail(frame, detail, lines);
+}
+
+/// What the provider said about a secret, or how to ask it.
+fn validity(app: &App, s: &Secret) -> Vec<Span<'static>> {
+    let provider = app.provider(s);
+    if app.checking.as_deref() == Some(s.id.as_str()) {
+        return vec![colored(format!("checking with {}…", provider.unwrap_or("the provider")), WARN)];
+    }
+    match (app.checks.get(&s.id), provider) {
+        (Some(outcome), _) => {
+            let color = match outcome {
+                Outcome::Valid => BAD,
+                Outcome::Invalid => GOOD,
+                Outcome::Unknown(_) => WARN,
+                Outcome::Unsupported => DIM,
+            };
+            vec![bold(outcome.label(), color), dim(format!("  {}", outcome.describe(provider)))]
+        }
+        (None, Some(p)) => vec![dim("not checked  "), colored("v", ACCENT), dim(format!(" asks {p}"))],
+        (None, None) if s.value.is_none() => vec![dim("masked: nothing left to check")],
+        (None, None) => vec![dim("no check for this kind of credential")],
+    }
 }
 
 fn draw_egress(frame: &mut Frame, app: &App, area: Rect) {
@@ -434,7 +468,17 @@ fn draw_keys(frame: &mut Frame, app: &App, area: Rect) {
         k.extend(match app.tab {
             Tab::Summary => vec![("enter", "open repository"), ("u", if app.show_remote { "show name" } else { "show remote" })],
             Tab::Secrets => {
-                vec![("enter", "transcript"), ("t", "rotated"), ("m", "mask"), ("M", "mask all"), ("i", "ignore"), ("/", "filter")]
+                let shown = app.selected_secret().is_some_and(|s| app.revealed.contains(&s.id));
+                vec![
+                    ("enter", "transcript"),
+                    ("r", if shown { "hide value" } else { "show value" }),
+                    ("v", "verify"),
+                    ("t", "rotated"),
+                    ("m", "mask"),
+                    ("M", "mask all"),
+                    ("i", "ignore"),
+                    ("/", "filter"),
+                ]
             }
             Tab::Egress => vec![("enter", "transcript"), ("a", "allow"), ("d", "deny"), ("/", "filter")],
         });
