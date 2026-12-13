@@ -110,7 +110,9 @@ fn probe(rule: &str, value: &str) -> Option<Probe> {
         "llm-api-key" if value.starts_with("sk-ant-") => Probe::get("Anthropic", "https://api.anthropic.com/v1/models")
             .header("x-api-key", value)
             .header("anthropic-version", "2023-06-01"),
-        "llm-api-key" => Probe::get("OpenAI", "https://api.openai.com/v1/models").bearer(value),
+        // The rule also matches other vendors' `sk-` keys: only shapes OpenAI
+        // issues go to OpenAI, so nobody receives a key it did not issue.
+        "llm-api-key" if is_openai_key(value) => Probe::get("OpenAI", "https://api.openai.com/v1/models").bearer(value),
         "huggingface-token" => Probe::get("Hugging Face", "https://huggingface.co/api/whoami-v2").bearer(value),
         "replicate-token" => Probe::get("Replicate", "https://api.replicate.com/v1/account").bearer(value),
         "groq-key" => Probe::get("Groq", "https://api.groq.com/openai/v1/models").bearer(value),
@@ -136,6 +138,12 @@ fn probe(rule: &str, value: &str) -> Option<Probe> {
     Some(probe)
 }
 
+/// Project, service-account and admin keys carry their prefix; legacy user keys
+/// carry `T3BlbkFJ` (base64 of "OpenAI") in the middle.
+fn is_openai_key(value: &str) -> bool {
+    ["sk-proj-", "sk-svcacct-", "sk-admin-", "sk-None-"].iter().any(|p| value.starts_with(p)) || value.contains("T3BlbkFJ")
+}
+
 /// Read the provider's answer. Pure, so every provider's quirks are tested.
 fn judge(judge: Judge, status: u16, body: &str) -> Outcome {
     match (judge, status) {
@@ -149,12 +157,13 @@ fn judge(judge: Judge, status: u16, body: &str) -> Outcome {
             }
         }
         (Judge::Xai, 200) => {
+            // Fail closed: only an answer that states both flags counts as valid.
             let json: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
-            let flag = |k: &str| json[k].as_bool().unwrap_or(false);
-            if flag("api_key_blocked") || flag("api_key_disabled") || flag("team_blocked") {
-                Outcome::Invalid
-            } else {
-                Outcome::Valid
+            let flags = ["api_key_blocked", "api_key_disabled", "team_blocked"].map(|k| json[k].as_bool());
+            match flags {
+                [Some(false), Some(false), team] if team != Some(true) => Outcome::Valid,
+                _ if flags.contains(&Some(true)) => Outcome::Invalid,
+                _ => Outcome::Unknown("xAI sent an answer egrix does not understand".into()),
             }
         }
         (_, 200..=299) => Outcome::Valid,
@@ -259,6 +268,8 @@ mod tests {
     #[test]
     fn unknown_rules_and_unsafe_values_get_no_request() {
         assert!(probe("aws-access-key-id", &fake("AKIA", 16)).is_none());
+        assert!(probe("llm-api-key", &fake("sk-", 48)).is_none(), "an `sk-` key of unknown origin goes to nobody");
+        assert!(probe("llm-api-key", &format!("sk-{}T3BlbkFJ{}", fake("", 20), fake("", 20))).is_some(), "legacy OpenAI key");
         assert!(probe("github-token", "ghp_abc\r\nX-Evil: 1").is_none());
         assert!(probe("github-token", "").is_none());
         assert!(probe("telegram-bot-token", "123:abc/../x?y").is_none());
@@ -287,6 +298,8 @@ mod tests {
         assert_eq!(judge(Judge::Xai, 200, r#"{"api_key_blocked":false,"api_key_disabled":false}"#), Outcome::Valid);
         assert_eq!(judge(Judge::Xai, 200, r#"{"api_key_blocked":false,"api_key_disabled":true}"#), Outcome::Invalid);
         assert_eq!(judge(Judge::Xai, 401, ""), Outcome::Invalid);
+        assert!(matches!(judge(Judge::Xai, 200, ""), Outcome::Unknown(_)), "an unreadable 200 is not proof");
+        assert!(matches!(judge(Judge::Xai, 200, "{}"), Outcome::Unknown(_)));
     }
 
     #[test]
