@@ -8,8 +8,9 @@ que trabalham neste repositório. Para o uso da ferramenta, veja o
 
 `egrix` é uma CLI em Rust (edition 2021, MSRV 1.85) que lê os transcripts
 locais de agentes de IA e encontra credenciais vazadas e destinos de rede
-suspeitos. Roda offline, redige todo valor que imprime e só usa a rede para o
-auto-update (GitHub Releases). É publicada no crates.io e como binários nos
+suspeitos. O scan roda offline e redige todo valor que imprime. A rede só é
+usada pelo auto-update (GitHub Releases) e por `egrix verify`, que o usuário
+dispara para perguntar ao provedor se uma credencial ainda é válida. É publicada no crates.io e como binários nos
 releases do GitHub.
 
 ## Estrutura
@@ -32,6 +33,7 @@ src/
   model.rs      tipos compartilhados
   time.rs       dias desde 1970-01-01 UTC, sem dependência de data
   update.rs     auto-update verificado por SHA-256
+  verify.rs     validação opt-in da credencial na API oficial do provedor
   report/       saídas text, json e sarif, todas do mesmo `Report`
   tui/          dashboard ratatui: app (estado), ui (desenho), mod (teclas)
 assets/rules/secrets.toml   regras embutidas no binário
@@ -41,7 +43,7 @@ docs/screenshots/           prints/GIFs do README e o script que os regenera
 ```
 
 Camadas, de fora para dentro: `cli`/`commands` e `tui` -> `report` -> `scan`
--> `guard`, `sources`, `git`, `rules`, `hosts`, `context`, `fix` -> `model`, `state`,
+-> `guard`, `sources`, `git`, `rules`, `hosts`, `context`, `fix`, `verify` -> `model`, `state`,
 `paths`, `time`. Uma camada não depende das que estão acima dela. O scan é uma
 função pura de arquivos para `Report`; toda saída, inclusive o dashboard,
 renderiza esse mesmo relatório.
@@ -112,8 +114,13 @@ cargo clippy --all-targets --no-default-features --locked -- -D warnings
   sintéticos gerados por `capture/fixture.py`.
 - Não exponha valores brutos: toda saída (texto, JSON, SARIF, TUI) mostra o
   preview redigido, salvo `--reveal`. `state.json` guarda só fingerprints.
-- Não adicione chamadas de rede além do auto-update. O scan é local e offline,
-  e `git.rs` não executa `git`.
+- Não adicione chamadas de rede além do auto-update e de `verify.rs`. O scan é
+  local e offline, e `git.rs` não executa `git`.
+- `verify.rs` só roda por pedido explícito (`egrix verify`, tecla `v` com
+  confirmação). Cada provedor novo é uma entrada em `probe`: uma requisição
+  read-only à API oficial dele, host fixo, HTTPS, sem redirect, com teste. O
+  valor nunca vai para terceiros (nada de serviços de verificação externos),
+  nunca é logado, persistido nem aparece em mensagem de erro.
 - Regras são lidas só de `~/.config/egrix/rules/`, nunca do repositório
   escaneado; não mude isso.
 - Testes não devem ler nem alterar o HOME real; use um diretório temporário.

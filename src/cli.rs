@@ -10,7 +10,7 @@ use std::path::PathBuf;
     name = "egrix",
     version,
     about = "Find leaked credentials and suspicious network destinations in your AI agents' history.",
-    long_about = "Find leaked credentials and suspicious network destinations in your AI agents' history.\n\nRuns locally, reads transcripts without sending them anywhere, and redacts every value it prints. The only network call is the daily update check.\nWith no command, opens the dashboard in a terminal and prints a summary otherwise.",
+    long_about = "Find leaked credentials and suspicious network destinations in your AI agents' history.\n\nRuns locally, reads transcripts without sending them anywhere, and redacts every value it prints. The only network calls are the daily update check and `egrix verify`, which you run yourself.\nWith no command, opens the dashboard in a terminal and prints a summary otherwise.",
     after_help = "Exit codes: 0 no new findings, 1 new findings, 2 error."
 )]
 pub struct Cli {
@@ -80,6 +80,21 @@ pub enum Command {
         /// Clear both marks
         #[arg(long, group = "what")]
         clear: bool,
+    },
+    /// Ask each credential's provider whether it still works (the only scan-side network call)
+    #[command(
+        long_about = "Ask each credential's provider whether it still works.\n\nSends one read-only request per secret to the official API of the service that issued it (GitHub, OpenAI, Stripe, Slack…), over HTTPS with redirects off. The value goes nowhere else and is never stored; only the verdict is printed. Credentials with no known check are reported as such.",
+        after_help = "Exit codes: 0 nothing checked is still valid, 1 at least one credential is still valid, 2 error."
+    )]
+    Verify {
+        /// Secret id, or a unique prefix of it
+        #[arg(required_unless_present = "all")]
+        id: Option<String>,
+        /// Every open secret in the filter that has a check
+        #[arg(long, conflicts_with = "id")]
+        all: bool,
+        #[command(flatten)]
+        filter: Filter,
     },
     /// Manage your allow and deny lists
     Hosts {

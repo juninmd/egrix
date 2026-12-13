@@ -7,9 +7,10 @@ use crate::model::{Host, Report, Secret, Severity, Verdict};
 use crate::report::{plural, repo_label};
 use crate::scan::{self, Env, Options};
 use crate::state::State;
+use crate::verify::{self, Outcome};
 use crate::{commands, fix, time};
 use anyhow::Result;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub const PERIODS: [(Option<i64>, &str); 3] = [(None, "all time"), (Some(30), "30 days"), (Some(7), "7 days")];
 const EXCERPT_RADIUS: usize = 4;
@@ -62,6 +63,7 @@ pub enum Pending {
     Mask(Vec<String>),
     Unmask(Vec<String>),
     Reveal(String),
+    Verify(String),
 }
 
 pub enum Modal {
@@ -81,6 +83,10 @@ pub struct App {
     pub period: usize,
     pub show_remote: bool,
     pub revealed: HashSet<String>,
+    /// What each provider said, by secret id. Kept for this session only.
+    pub checks: HashMap<String, Outcome>,
+    /// A confirmed check, run after the next frame so "checking…" is on screen.
+    pub checking: Option<String>,
     pub view: Option<View>,
     pub modal: Option<Modal>,
     pub quit: bool,
@@ -101,6 +107,8 @@ impl App {
             period: 0,
             show_remote: false,
             revealed: HashSet::new(),
+            checks: HashMap::new(),
+            checking: None,
             view: None,
             modal: None,
             quit: false,
@@ -403,6 +411,38 @@ impl App {
         }
     }
 
+    /// The provider that can check a secret, if egrix has a check for it.
+    pub fn provider(&self, s: &Secret) -> Option<&'static str> {
+        s.value.as_deref().and_then(|v| verify::provider(&s.rule, v))
+    }
+
+    pub fn ask_verify(&mut self) {
+        let Some(s) = self.selected_secret().filter(|s| s.value.is_some()) else { return };
+        let Some(provider) = self.provider(s) else {
+            let rule = s.rule.clone();
+            self.info("Verify", vec![format!("egrix has no check for {rule}."), "Rotate it at the provider to be safe.".into()]);
+            return;
+        };
+        let lines = vec![
+            format!("Ask {provider} whether this credential still works?"),
+            String::new(),
+            format!("egrix sends it once to {provider}'s official API over HTTPS,"),
+            "with a read-only request. Nothing else receives it and it is not stored.".into(),
+        ];
+        self.modal = Some(Modal::Confirm { lines, label: "Verify", action: Pending::Verify(s.id.clone()) });
+    }
+
+    /// Run the check confirmed on the previous frame. Blocks for a few seconds at most.
+    pub fn run_check(&mut self) {
+        let Some(id) = self.checking.take() else { return };
+        let Some(s) = self.report.secrets.iter().find(|s| s.id == id) else { return };
+        let outcome = match s.value.as_deref() {
+            Some(value) => verify::check(&s.rule, value),
+            None => Outcome::Unsupported,
+        };
+        self.checks.insert(id, outcome);
+    }
+
     pub fn set_host(&mut self, allow: bool) -> Result<()> {
         let Some(host) = self.selected_host().map(|h| h.host.clone()) else { return Ok(()) };
         self.env.hosts.set(&host, allow);
@@ -429,6 +469,7 @@ impl App {
             Pending::Reveal(id) => {
                 self.revealed.insert(id);
             }
+            Pending::Verify(id) => self.checking = Some(id),
             Pending::Mask(ids) => {
                 let mut failure = None;
                 for id in ids {
@@ -484,7 +525,8 @@ impl App {
             ("m, M", "Secrets: mask this one, or everything in the list"),
             ("U", "Secrets: undo every mask in the list"),
             ("i", "Secrets: mark or unmark a false positive"),
-            ("r", "Secrets: reveal the value"),
+            ("r", "Secrets: reveal the value, or hide it again"),
+            ("v", "Secrets: ask the provider if the credential still works"),
             ("g", "Secrets: change the grouping"),
             ("a, d", "Egress: allow or deny the host"),
             ("q", "quit"),

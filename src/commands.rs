@@ -9,7 +9,7 @@ use crate::report::{self, plural, Style};
 use crate::rules::RuleSet;
 use crate::scan::{self, Env, Options};
 use crate::state::State;
-use crate::{context, fix, hosts, time};
+use crate::{context, fix, hosts, time, verify};
 use anyhow::{bail, Context, Result};
 use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
@@ -159,6 +159,32 @@ pub fn mark(id: &str, rotated: bool, ignored: bool, clear: bool) -> Result<ExitC
     env.state.known.insert(id);
     env.save_state()?;
     Ok(ExitCode::SUCCESS)
+}
+
+pub fn verify(id: Option<&str>, all: bool, filter: &Filter) -> Result<ExitCode> {
+    let (_, report) = load(filter)?;
+    let targets: Vec<&Secret> = match id {
+        Some(id) => vec![find_secret(&report, id)?],
+        None => report.open_secrets().filter(|s| s.value.as_deref().is_some_and(|v| verify::provider(&s.rule, v).is_some())).collect(),
+    };
+    if all && targets.is_empty() {
+        println!("No open secret here has a check.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut valid = 0;
+    for s in &targets {
+        let outcome = match s.value.as_deref() {
+            Some(value) => verify::check(&s.rule, value),
+            None => verify::Outcome::Unknown("the value is no longer in the history (masked); nothing to check".into()),
+        };
+        valid += usize::from(outcome == verify::Outcome::Valid);
+        let provider = s.value.as_deref().and_then(|v| verify::provider(&s.rule, v));
+        println!("  {} {:<26} {:<14} {}", &s.id[..8], s.rule, outcome.label(), outcome.describe(provider));
+    }
+    if targets.len() > 1 {
+        println!("{} checked, {} still valid.", plural(targets.len(), "secret"), valid);
+    }
+    Ok(ExitCode::from(u8::from(valid > 0)))
 }
 
 pub fn hosts(action: &HostsAction) -> Result<ExitCode> {
