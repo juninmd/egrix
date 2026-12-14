@@ -4,6 +4,7 @@
 
 use crate::cli::{Filter, Group, HostsAction, Output, RulesAction};
 use crate::guard::{self, Hook};
+use crate::guard_setup::{self, Status};
 use crate::model::{Check, Report, Secret};
 use crate::report::{self, plural, Style};
 use crate::rules::RuleSet;
@@ -363,11 +364,36 @@ fn confirm(question: &str) -> Result<bool> {
     Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
 }
 
-pub fn guard(agent: Hook, print_config: bool) -> Result<ExitCode> {
-    if print_config {
-        print!("{}", guard_config(agent));
-        return Ok(ExitCode::SUCCESS);
+/// What `egrix guard` was asked to do besides answering a hook.
+pub enum GuardAction {
+    Answer,
+    PrintConfig,
+    Install,
+    Status,
+}
+
+impl GuardAction {
+    pub fn from_flags(print_config: bool, install: bool, status: bool) -> Self {
+        match (print_config, install, status) {
+            (true, _, _) => Self::PrintConfig,
+            (_, true, _) => Self::Install,
+            (_, _, true) => Self::Status,
+            _ => Self::Answer,
+        }
     }
+}
+
+pub fn guard(agent: Option<Hook>, action: GuardAction, yes: bool) -> Result<ExitCode> {
+    let agent = match (action, agent) {
+        (GuardAction::Status, agent) => return guard_status(agent),
+        (GuardAction::PrintConfig, Some(agent)) => {
+            print!("{}", guard_setup::template(agent));
+            return Ok(ExitCode::SUCCESS);
+        }
+        (GuardAction::Install, Some(agent)) => return guard_install(agent, yes),
+        (_, Some(agent)) => agent,
+        (_, None) => bail!("name the agent: claude, copilot, opencode or antigravity"),
+    };
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input).context("cannot read the hook event from stdin")?;
     let event: serde_json::Value = serde_json::from_str(&input).context("the hook event on stdin is not JSON")?;
@@ -384,11 +410,47 @@ pub fn guard(agent: Hook, print_config: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn guard_config(agent: Hook) -> &'static str {
-    match agent {
-        Hook::Claude => include_str!("../assets/guard/claude-settings.json"),
-        Hook::Copilot => include_str!("../assets/guard/copilot-hooks.json"),
-        Hook::Opencode => include_str!("../assets/guard/opencode-plugin.js"),
-        Hook::Antigravity => include_str!("../assets/guard/antigravity-hooks.json"),
+fn guard_status(only: Option<Hook>) -> Result<ExitCode> {
+    let paths = crate::paths::Paths::from_env()?;
+    for agent in guard_setup::ALL.into_iter().filter(|a| only.is_none_or(|o| o == *a)) {
+        let name = guard_setup::name(agent);
+        let (status, file) = guard_setup::status(agent, &paths);
+        let what = match &status {
+            Status::On => format!("prompts, tool calls and tool output ({})", paths.tilde(&file)),
+            Status::Partial(missing) => {
+                format!("missing {} in {}: `egrix guard {name} --install` adds it", missing.join(", "), paths.tilde(&file))
+            }
+            Status::Off => format!("`egrix guard {name} --install` turns it on"),
+            Status::NoAgent => "agent not found on this machine".to_string(),
+            Status::Unreadable(why) => format!("{} is not valid JSON: {why}", paths.tilde(&file)),
+        };
+        println!("  {name:<12} {:<11} {what}", status.label());
     }
+    println!("Only user-wide files are read; a repository's own hook config is not counted.");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn guard_install(agent: Hook, yes: bool) -> Result<ExitCode> {
+    let paths = crate::paths::Paths::from_env()?;
+    let name = guard_setup::name(agent);
+    let change = guard_setup::plan(agent, &paths)?;
+    let file = paths.tilde(&change.file);
+    if change.is_noop() {
+        println!("The guard is already on for {name} ({file}).");
+        return Ok(ExitCode::SUCCESS);
+    }
+    match &change.old {
+        Some(_) => {
+            println!("Add egrix's hooks for {name} to {file}. Everything else in it stays; the current file is kept as {file}.egrix-bak.")
+        }
+        None => println!("Create {file} with egrix's hooks for {name}."),
+    }
+    println!("The agent then runs `egrix guard {name}` on each prompt, tool call and tool output. Restart it to load the change.");
+    if !yes && !confirm("Proceed?")? {
+        println!("Nothing changed.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    guard_setup::apply(&change)?;
+    println!("Guard on for {name}. Check with `egrix guard --status`.");
+    Ok(ExitCode::SUCCESS)
 }

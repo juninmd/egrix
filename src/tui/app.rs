@@ -8,7 +8,7 @@ use crate::report::{plural, repo_label};
 use crate::scan::{self, Env, Options};
 use crate::state::State;
 use crate::verify::{self, Outcome};
-use crate::{commands, fix, time};
+use crate::{commands, fix, guard_setup, time};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 
@@ -91,12 +91,15 @@ pub struct App {
     pub view: Option<View>,
     pub modal: Option<Modal>,
     pub quit: bool,
+    /// Agents found on this machine, and whether `egrix guard` is on for each.
+    pub guard: Vec<(&'static str, guard_setup::Status)>,
 }
 
 impl App {
     /// `report` is the result of the scan `tui` runs while the first frame is
     /// already on screen.
     pub fn new(env: Env, report: Report) -> Self {
+        let env_paths = env.paths.clone();
         Self {
             env,
             report,
@@ -113,6 +116,11 @@ impl App {
             view: None,
             modal: None,
             quit: false,
+            guard: guard_setup::ALL
+                .into_iter()
+                .map(|a| (guard_setup::name(a), guard_setup::status(a, &env_paths).0))
+                .filter(|(_, s)| *s != guard_setup::Status::NoAgent)
+                .collect(),
         }
     }
 

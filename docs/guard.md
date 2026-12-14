@@ -24,6 +24,26 @@ Exit code: `0` whenever egrix answered, blocked or not (agents only read the
 JSON on a zero exit); `2` on an error such as input that is not JSON. Claude
 Code, Copilot CLI and Antigravity treat a failing `PreToolUse` hook as a deny.
 
+## Install and check
+
+```sh
+egrix guard --status              # on, partial, off or not found, per agent
+egrix guard <agent> --install     # merge egrix's config into the user-wide file
+```
+
+| Agent | File `--install` writes |
+| --- | --- |
+| Claude Code | `~/.claude/settings.json`: adds the missing egrix hook events and `Read` deny rules, keeps the rest |
+| Copilot CLI | `~/.copilot/hooks/egrix.json` (a file of egrix's own) |
+| opencode | `~/.config/opencode/plugins/egrix-guard.js` (a file of egrix's own) |
+| Antigravity | `~/.gemini/config/hooks.json`: sets the `egrix-guard` block, keeps the other keys |
+
+The previous file is kept beside it as `<name>.egrix-bak`. A file that is not
+valid JSON is never rewritten. `partial` means an older egrix config without
+some hooks (for example the tool-output one): `--install` adds what is missing.
+Only the user-wide files are read; a repository's own hook config does not
+count. Restart the agent after installing.
+
 ## Files treated as credentials
 
 | Kind | Matches |

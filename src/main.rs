@@ -21,6 +21,7 @@ mod context;
 mod fix;
 mod git;
 mod guard;
+mod guard_setup;
 mod hosts;
 mod model;
 mod paths;
@@ -76,7 +77,9 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Some(Command::Hosts { action }) => commands::hosts(&action),
         Some(Command::Rules { action }) => commands::rules(&action),
         Some(Command::Baseline { filter }) => commands::baseline(&filter),
-        Some(Command::Guard { agent, print_config }) => commands::guard(agent, print_config),
+        Some(Command::Guard { agent, print_config, install, status, yes }) => {
+            commands::guard(agent, commands::GuardAction::from_flags(print_config, install, status), yes)
+        }
         Some(Command::Update { check, enable_auto, disable_auto, check_background }) => {
             let paths = paths::Paths::from_env()?;
             let opts = update::Options { check, enable_auto, disable_auto };

@@ -4,7 +4,7 @@ use super::app::{App, Modal, Tab, View, PERIODS};
 use crate::model::{Host, Secret, Severity, Verdict};
 use crate::report::{plural, repo_label};
 use crate::verify::Outcome;
-use crate::{fix, time};
+use crate::{fix, guard_setup, time};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -193,6 +193,22 @@ fn draw_summary(frame: &mut Frame, app: &App, area: Rect) {
         stat("history not masked", unmasked.to_string(), level(unmasked, WARN)),
         stat("backups of resolved secrets", r.resolved_backups.to_string(), level(r.resolved_backups, WARN)),
         stat("ignored (false positives)", secrets.iter().filter(|s| s.progress.ignored).count().to_string(), Color::Reset),
+        Line::from({
+            let mut spans = vec![dim(cell("guard (egrix guard --status)", 30))];
+            if app.guard.is_empty() {
+                spans.push(dim("no agent config found"));
+            }
+            for (i, (name, status)) in app.guard.iter().enumerate() {
+                let color = match status {
+                    guard_setup::Status::On => GOOD,
+                    guard_setup::Status::Partial(_) => WARN,
+                    _ => BAD,
+                };
+                spans.push(plain(format!("{}{name} ", if i > 0 { " " } else { "" })));
+                spans.push(colored(status.label(), color));
+            }
+            spans
+        }),
         stat("flagged hosts", count(Verdict::Flagged).to_string(), level(count(Verdict::Flagged), BAD)),
         stat("unknown hosts", count(Verdict::Unknown).to_string(), level(count(Verdict::Unknown), WARN)),
         Line::default(),

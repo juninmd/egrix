@@ -351,3 +351,30 @@ fn backups_drop_other_masked_values_and_forget_deletes_resolved_ones() {
     let shown = stdout(&egrix(home.path(), &["secrets"]));
     assert!(shown.contains(&gh[..8]), "still listed as masked and rotated: {shown}");
 }
+
+#[test]
+fn guard_install_merges_into_claude_settings_and_status_reports_it() {
+    let home = tempfile::tempdir().unwrap();
+    let settings = home.path().join(".claude/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, r#"{"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"notify"}]}]}}"#).unwrap();
+
+    let before = stdout(&egrix(home.path(), &["guard", "--status"]));
+    assert!(before.contains("claude       off"), "{before}");
+    assert!(before.contains("copilot      not found"), "{before}");
+
+    let refused = egrix(home.path(), &["guard", "claude", "--install"]);
+    assert_eq!(refused.status.code(), Some(2), "no terminal and no --yes");
+    assert_eq!(egrix(home.path(), &["guard", "claude", "--install", "--yes"]).status.code(), Some(0));
+
+    let merged: serde_json::Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(merged["theme"], "dark");
+    assert_eq!(merged["hooks"]["Stop"][0]["hooks"][0]["command"], "notify");
+    assert!(merged["hooks"]["PostToolUse"].to_string().contains("egrix guard claude"));
+    assert!(home.path().join(".claude/settings.json.egrix-bak").exists());
+
+    let after = stdout(&egrix(home.path(), &["guard", "--status"]));
+    assert!(after.contains("claude       on"), "{after}");
+    assert!(stdout(&egrix(home.path(), &["guard", "claude", "--install", "--yes"])).contains("already on"));
+    assert_eq!(egrix(home.path(), &["guard"]).status.code(), Some(2), "answering a hook needs an agent");
+}

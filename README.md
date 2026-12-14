@@ -217,6 +217,17 @@ stopped on the way in instead of found later:
   a token, is redacted before the model reads it, and you are told to rotate it.
 
 ```sh
+egrix guard --status                    # which agents have it on
+egrix guard claude --install            # merge it into ~/.claude/settings.json, keeping a backup
+```
+
+`--install` adds egrix's hooks to the agent's user-wide file and keeps
+everything else (the old file stays as `<name>.egrix-bak`); it asks first,
+and refuses without a terminal unless you pass `--yes`. The dashboard's
+Summary shows the same status. To set it up by hand, or per repository, print
+the configuration instead:
+
+```sh
 egrix guard claude --print-config       # hooks + Read deny rules for settings.json
 egrix guard copilot --print-config      # ~/.copilot/hooks/egrix.json
 egrix guard antigravity --print-config  # ~/.gemini/config/hooks.json or .agents/hooks.json

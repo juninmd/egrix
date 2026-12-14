@@ -1,0 +1,312 @@
+//! Where each agent keeps the hook configuration that runs `egrix guard`:
+//! reading it to say whether the guard is on (`egrix guard --status`) and
+//! merging egrix's own configuration into it (`egrix guard <agent> --install`).
+//!
+//! The configurations come from `assets/guard/`, the same files
+//! `--print-config` prints. A merge only adds: other hooks and settings in the
+//! file stay as they are, and the previous file is kept beside it as
+//! `<name>.egrix-bak`. A file egrix cannot parse is never rewritten.
+
+use crate::guard::Hook;
+use crate::paths::Paths;
+use anyhow::{bail, Context, Result};
+use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
+
+/// The configuration egrix prints and installs for an agent.
+pub fn template(agent: Hook) -> &'static str {
+    match agent {
+        Hook::Claude => include_str!("../assets/guard/claude-settings.json"),
+        Hook::Copilot => include_str!("../assets/guard/copilot-hooks.json"),
+        Hook::Opencode => include_str!("../assets/guard/opencode-plugin.js"),
+        Hook::Antigravity => include_str!("../assets/guard/antigravity-hooks.json"),
+    }
+}
+
+pub const ALL: [Hook; 4] = [Hook::Claude, Hook::Copilot, Hook::Opencode, Hook::Antigravity];
+
+pub fn name(agent: Hook) -> &'static str {
+    match agent {
+        Hook::Claude => "claude",
+        Hook::Copilot => "copilot",
+        Hook::Opencode => "opencode",
+        Hook::Antigravity => "antigravity",
+    }
+}
+
+/// The user-wide file egrix installs into, the folder that shows the agent is
+/// installed at all, and the hook events the guard needs there.
+struct Target {
+    file: PathBuf,
+    agent_dir: PathBuf,
+    events: &'static [&'static str],
+}
+
+fn target(agent: Hook, home: &Path) -> Target {
+    let at = |parts: &[&str]| parts.iter().fold(home.to_path_buf(), |p, s| p.join(s));
+    match agent {
+        Hook::Claude => Target {
+            file: at(&[".claude", "settings.json"]),
+            agent_dir: at(&[".claude"]),
+            events: &["UserPromptSubmit", "PreToolUse", "PostToolUse"],
+        },
+        Hook::Copilot => Target {
+            file: at(&[".copilot", "hooks", "egrix.json"]),
+            agent_dir: at(&[".copilot"]),
+            events: &["userPromptTransformed", "preToolUse", "postToolUse"],
+        },
+        Hook::Opencode => Target {
+            file: at(&[".config", "opencode", "plugins", "egrix-guard.js"]),
+            agent_dir: at(&[".config", "opencode"]),
+            events: &["chat.message", "tool.execute.before", "tool.execute.after"],
+        },
+        Hook::Antigravity => Target {
+            file: at(&[".gemini", "config", "hooks.json"]),
+            agent_dir: at(&[".gemini"]),
+            events: &["PreInvocation", "PreToolUse", "PostToolUse"],
+        },
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// The agent's folder does not exist: probably not installed.
+    NoAgent,
+    Off,
+    /// Some hooks are there, others are missing (an older egrix config).
+    Partial(Vec<&'static str>),
+    On,
+    /// The file exists but egrix cannot read it as JSON.
+    Unreadable(String),
+}
+
+impl Status {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Status::NoAgent => "not found",
+            Status::Off => "off",
+            Status::Partial(_) => "partial",
+            Status::On => "on",
+            Status::Unreadable(_) => "unreadable",
+        }
+    }
+}
+
+/// Whether the guard is on for `agent`, and the file that says so.
+pub fn status(agent: Hook, paths: &Paths) -> (Status, PathBuf) {
+    let t = target(agent, &paths.home);
+    let text = match std::fs::read_to_string(&t.file) {
+        Ok(text) => text,
+        Err(_) if t.agent_dir.is_dir() => return (Status::Off, t.file),
+        Err(_) => return (Status::NoAgent, t.file),
+    };
+    let present: Vec<bool> = if agent == Hook::Opencode {
+        t.events.iter().map(|e| text.contains(&format!("\"{e}\"")) && text.contains("\"guard\"")).collect()
+    } else {
+        match serde_json::from_str::<Value>(&text) {
+            Ok(json) => t.events.iter().map(|e| has_event(&json, e)).collect(),
+            Err(e) => return (Status::Unreadable(e.to_string()), t.file),
+        }
+    };
+    let missing: Vec<&'static str> = t.events.iter().zip(&present).filter(|(_, p)| !**p).map(|(e, _)| *e).collect();
+    let status = match missing.len() {
+        0 => Status::On,
+        n if n == t.events.len() => Status::Off,
+        _ => Status::Partial(missing),
+    };
+    (status, t.file)
+}
+
+/// Whether some object in `json` has `event` as a key with an `egrix guard`
+/// command under it.
+fn has_event(json: &Value, event: &str) -> bool {
+    match json {
+        Value::Object(map) => map.iter().any(|(k, v)| (k == event && v.to_string().contains("egrix guard")) || has_event(v, event)),
+        Value::Array(items) => items.iter().any(|v| has_event(v, event)),
+        _ => false,
+    }
+}
+
+/// A file to write: what is there now and what will replace it.
+pub struct Change {
+    pub file: PathBuf,
+    pub old: Option<String>,
+    pub new: String,
+}
+
+impl Change {
+    pub fn is_noop(&self) -> bool {
+        self.old.as_deref() == Some(self.new.as_str())
+    }
+}
+
+/// What installing the guard for `agent` would write. Reads, never writes.
+pub fn plan(agent: Hook, paths: &Paths) -> Result<Change> {
+    let t = target(agent, &paths.home);
+    let old = match std::fs::read_to_string(&t.file) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", t.file.display())),
+    };
+    let new = match agent {
+        // Files of egrix's own: the whole file is the template.
+        Hook::Copilot | Hook::Opencode => template(agent).to_string(),
+        Hook::Claude | Hook::Antigravity => {
+            let existing = match old.as_deref().map(str::trim) {
+                None | Some("") => Value::Object(Map::new()),
+                Some(text) => serde_json::from_str(text).with_context(|| {
+                    format!(
+                        "{} is not valid JSON, so egrix will not rewrite it. Fix it, or merge `egrix guard {} --print-config` by hand",
+                        paths.tilde(&t.file),
+                        name(agent)
+                    )
+                })?,
+            };
+            let template: Value = serde_json::from_str(template(agent)).expect("bundled guard configs are valid JSON");
+            let merged = if agent == Hook::Claude { merge_claude(existing, &template)? } else { merge_antigravity(existing, &template)? };
+            serde_json::to_string_pretty(&merged)? + "\n"
+        }
+    };
+    Ok(Change { file: t.file, old, new })
+}
+
+/// Claude Code settings: add each hook event egrix needs that has no egrix
+/// command yet, and the `Read` deny rules that are missing. Nothing is removed.
+fn merge_claude(mut settings: Value, template: &Value) -> Result<Value> {
+    let Some(root) = settings.as_object_mut() else { bail!("the settings file is not a JSON object") };
+    let hooks = root.entry("hooks").or_insert_with(|| Value::Object(Map::new()));
+    let Some(hooks) = hooks.as_object_mut() else { bail!("`hooks` in the settings file is not an object") };
+    for (event, groups) in template["hooks"].as_object().into_iter().flatten() {
+        let list = hooks.entry(event.clone()).or_insert_with(|| Value::Array(Vec::new()));
+        let Some(list) = list.as_array_mut() else { bail!("`hooks.{event}` in the settings file is not a list") };
+        if !list.iter().any(|g| g.to_string().contains("egrix guard")) {
+            list.extend(groups.as_array().into_iter().flatten().cloned());
+        }
+    }
+    let permissions = root.entry("permissions").or_insert_with(|| Value::Object(Map::new()));
+    let Some(permissions) = permissions.as_object_mut() else { bail!("`permissions` in the settings file is not an object") };
+    let deny = permissions.entry("deny").or_insert_with(|| Value::Array(Vec::new()));
+    let Some(deny) = deny.as_array_mut() else { bail!("`permissions.deny` in the settings file is not a list") };
+    for rule in template["permissions"]["deny"].as_array().into_iter().flatten() {
+        if !deny.contains(rule) {
+            deny.push(rule.clone());
+        }
+    }
+    Ok(settings)
+}
+
+/// Antigravity hooks: egrix's hooks live under their own `egrix-guard` key,
+/// which is replaced as a whole; every other key stays.
+fn merge_antigravity(mut hooks: Value, template: &Value) -> Result<Value> {
+    let Some(root) = hooks.as_object_mut() else { bail!("the hooks file is not a JSON object") };
+    for (key, block) in template.as_object().into_iter().flatten() {
+        root.insert(key.clone(), block.clone());
+    }
+    Ok(hooks)
+}
+
+/// Write a planned change. The previous file, if any, is kept as
+/// `<name>.egrix-bak`; returns its path.
+pub fn apply(change: &Change) -> Result<Option<PathBuf>> {
+    if let Some(dir) = change.file.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    }
+    let backup = match &change.old {
+        Some(old) => {
+            let mut name = change.file.file_name().unwrap_or_default().to_os_string();
+            name.push(".egrix-bak");
+            let backup = change.file.with_file_name(name);
+            std::fs::write(&backup, old).with_context(|| format!("cannot write {}", backup.display()))?;
+            Some(backup)
+        }
+        None => None,
+    };
+    let mut tmp = change.file.clone().into_os_string();
+    tmp.push(".egrix-tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, &change.new).with_context(|| format!("cannot write {}", tmp.display()))?;
+    std::fs::rename(&tmp, &change.file).with_context(|| format!("cannot replace {}", change.file.display()))?;
+    Ok(backup)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn paths(home: &Path) -> Paths {
+        Paths { home: home.to_path_buf(), config: home.join(".config/egrix"), data: home.join(".local/share/egrix") }
+    }
+
+    #[test]
+    fn claude_merge_keeps_the_users_hooks_and_adds_only_what_is_missing() {
+        let mine = json!({
+            "model": "opus",
+            "hooks": { "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "my-linter" }] }] },
+            "permissions": { "deny": ["Read(.env)", "Bash(rm -rf *)"] },
+        });
+        let template: Value = serde_json::from_str(template(Hook::Claude)).unwrap();
+        let merged = merge_claude(mine, &template).unwrap();
+        assert_eq!(merged["model"], "opus");
+        let pre = merged["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(pre.len(), 2, "the user's hook stays and egrix's is added");
+        assert!(merged["hooks"]["PostToolUse"].to_string().contains("egrix guard claude"));
+        let deny = merged["permissions"]["deny"].as_array().unwrap();
+        assert_eq!(deny.iter().filter(|r| *r == "Read(.env)").count(), 1, "no duplicate rules");
+        assert!(deny.contains(&json!("Bash(rm -rf *)")));
+
+        let again = merge_claude(merged.clone(), &template).unwrap();
+        assert_eq!(again, merged, "installing twice changes nothing");
+    }
+
+    #[test]
+    fn status_tells_on_partial_off_and_missing_agents_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        assert_eq!(status(Hook::Claude, &p).0, Status::NoAgent);
+        std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+        assert_eq!(status(Hook::Claude, &p).0, Status::Off);
+
+        // A config from before PostToolUse was added.
+        let old = json!({ "hooks": {
+            "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "egrix guard claude" }] }],
+            "PreToolUse": [{ "hooks": [{ "type": "command", "command": "egrix guard claude" }] }],
+        }});
+        std::fs::write(dir.path().join(".claude/settings.json"), old.to_string()).unwrap();
+        assert_eq!(status(Hook::Claude, &p).0, Status::Partial(vec!["PostToolUse"]));
+
+        let change = plan(Hook::Claude, &p).unwrap();
+        let backup = apply(&change).unwrap().unwrap();
+        assert_eq!(status(Hook::Claude, &p).0, Status::On);
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), old.to_string());
+        assert!(plan(Hook::Claude, &p).unwrap().is_noop());
+    }
+
+    #[test]
+    fn a_file_that_is_not_json_is_never_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".gemini/config/hooks.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{ broken").unwrap();
+        assert!(plan(Hook::Antigravity, &paths(dir.path())).is_err());
+        assert!(matches!(status(Hook::Antigravity, &paths(dir.path())).0, Status::Unreadable(_)));
+    }
+
+    #[test]
+    fn antigravity_and_own_files_install_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        let file = dir.path().join(".gemini/config/hooks.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, json!({ "my-hooks": { "enabled": true } }).to_string()).unwrap();
+        apply(&plan(Hook::Antigravity, &p).unwrap()).unwrap();
+        let merged: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(merged["my-hooks"]["enabled"].as_bool().unwrap());
+        assert_eq!(status(Hook::Antigravity, &p).0, Status::On);
+
+        for agent in [Hook::Copilot, Hook::Opencode] {
+            apply(&plan(agent, &p).unwrap()).unwrap();
+            assert_eq!(status(agent, &p).0, Status::On, "{agent:?}");
+        }
+    }
+}
