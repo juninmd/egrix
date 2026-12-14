@@ -51,6 +51,13 @@ pub fn headline(r: &Report, scope: Scope, st: Style) -> String {
             if agents.is_empty() { "no agents".into() } else { agents.join(", ") }
         ))
     );
+    if r.skipped_files > 0 {
+        let _ = writeln!(
+            out,
+            "{}",
+            st.warn(&format!("{} over 50 MB not read: secrets in them are not listed", plural(r.skipped_files, "transcript")))
+        );
+    }
     out
 }
 

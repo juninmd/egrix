@@ -373,7 +373,7 @@ dashboard included, renders that same report.
 - It only sees what an agent wrote to disk. `egrix guard` catches a
   credential before that, but only in agents that have hooks and only in the
   shapes the rules know.
-- Transcripts larger than 50 MB are skipped.
+- Transcripts larger than 50 MB are skipped; the summary and dashboard say how many.
 
 ## Development
 

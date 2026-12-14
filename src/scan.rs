@@ -62,7 +62,7 @@ pub fn scan(env: &Env, opts: &Options) -> Report {
 /// a caller with a screen can show that work is happening.
 pub fn scan_with(env: &Env, opts: &Options, progress: &mut dyn FnMut(usize, usize)) -> Report {
     let today = time::today();
-    let transcripts = sources::discover(&env.paths.home, opts.agent);
+    let (transcripts, too_large) = sources::discover(&env.paths.home, opts.agent);
     let mut agents: Vec<Agent> = transcripts.iter().map(|t| t.agent).collect();
     agents.dedup();
 
@@ -84,7 +84,7 @@ pub fn scan_with(env: &Env, opts: &Options, progress: &mut dyn FnMut(usize, usiz
     let (secrets, hosts) = collector.finish(today);
     let state = &env.state;
     let resolved_backups = state.masked.keys().filter(|id| state.rotated.contains(*id) && fix::has_backup(state, id)).count();
-    Report { scanned_files: transcripts.len(), agents, today, secrets, hosts, resolved_backups }
+    Report { scanned_files: transcripts.len(), skipped_files: too_large, agents, today, secrets, hosts, resolved_backups }
 }
 
 struct Collector<'a> {

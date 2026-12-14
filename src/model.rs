@@ -215,6 +215,8 @@ impl Host {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Report {
     pub scanned_files: usize,
+    /// Transcripts over the size cap, not read.
+    pub skipped_files: usize,
     pub agents: Vec<Agent>,
     pub today: Day,
     pub secrets: Vec<Secret>,

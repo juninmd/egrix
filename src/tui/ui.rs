@@ -186,6 +186,7 @@ fn draw_summary(frame: &mut Frame, app: &App, area: Rect) {
     let mut lines = vec![
         heading(format!("Last scan · {} · period: {}", time::format(r.today), PERIODS[app.period].1)),
         stat("files read", r.scanned_files.to_string(), Color::Reset),
+        stat("files over 50 MB, not read", r.skipped_files.to_string(), level(r.skipped_files, WARN)),
         stat("agents", if agents.is_empty() { "none found".into() } else { agents.join(" ") }, Color::Reset),
         stat("open secrets", app.open_secrets().count().to_string(), level(app.open_secrets().count(), BAD)),
         stat("credential not rotated", unrotated.to_string(), level(unrotated, BAD)),

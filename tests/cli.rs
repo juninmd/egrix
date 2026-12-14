@@ -403,3 +403,12 @@ fn reads_opencode_parts_and_attributes_them_through_the_session() {
     assert_eq!(egrix(home.path(), &["fix", "--agent", "opencode", "--yes"]).status.code(), Some(0));
     assert!(!fs::read_to_string(part.join("prt_1.json")).unwrap().contains(&token), "masked in the part file");
 }
+
+#[test]
+fn transcripts_over_the_size_cap_are_counted_not_silently_dropped() {
+    let home = home();
+    let big = fs::File::create(home.path().join(".claude/projects/shop/huge.jsonl")).unwrap();
+    big.set_len(51 * 1024 * 1024).unwrap();
+    let text = stdout(&egrix(home.path(), &["scan"]));
+    assert!(text.contains("1 transcript over 50 MB not read"), "{text}");
+}

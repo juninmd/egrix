@@ -60,9 +60,11 @@ pub fn opencode_sessions(home: &Path) -> HashMap<String, String> {
     out
 }
 
-/// Every transcript file of the selected agents, in a stable order.
-pub fn discover(home: &Path, only: Option<Agent>) -> Vec<Transcript> {
+/// Every transcript file of the selected agents, in a stable order, and how
+/// many were left out for being over the size cap.
+pub fn discover(home: &Path, only: Option<Agent>) -> (Vec<Transcript>, usize) {
     let mut out = Vec::new();
+    let mut too_large = 0;
     for agent in Agent::ALL.into_iter().filter(|a| only.is_none_or(|o| o == *a)) {
         for root in roots(agent, home) {
             for entry in WalkDir::new(&root.dir).follow_links(false).into_iter().flatten() {
@@ -80,10 +82,12 @@ pub fn discover(home: &Path, only: Option<Agent>) -> Vec<Transcript> {
                 let small = entry.metadata().is_ok_and(|m| m.len() <= MAX_FILE_BYTES);
                 if wanted && small {
                     out.push(Transcript { agent, path: path.to_path_buf() });
+                } else if wanted {
+                    too_large += 1;
                 }
             }
         }
     }
     out.sort();
-    out
+    (out, too_large)
 }
