@@ -260,7 +260,13 @@ private copy of the original file under `~/.local/share/egrix/backup`.
 - It asks before writing. Without a terminal it refuses, unless you pass `--yes`.
 - Private keys are masked through the `END` line, not just the header.
 - Close your agents first: one that is running may rewrite its transcript.
-- The backup holds the original values. Delete it once the credential is rotated.
+- The backup holds the original values. Masking a secret also takes its value
+  out of the backups kept for other secrets, so each backup holds only the one
+  it is for.
+- Once a secret is resolved (rotated and masked), delete its backup with
+  `egrix fix --forget` (or `--forget --id <id>`). The summary and dashboard
+  count the resolved secrets whose backup is still on disk. After `--forget`,
+  undo is no longer possible.
 
 ## Hosts
 

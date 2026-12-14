@@ -3,8 +3,8 @@
 use super::app::{App, Modal, Tab, View, PERIODS};
 use crate::model::{Host, Secret, Severity, Verdict};
 use crate::report::{plural, repo_label};
-use crate::time;
 use crate::verify::Outcome;
+use crate::{fix, time};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -191,6 +191,7 @@ fn draw_summary(frame: &mut Frame, app: &App, area: Rect) {
         stat("credential not rotated", unrotated.to_string(), level(unrotated, BAD)),
         stat("still valid at the provider", valid.to_string(), level(valid, BAD)),
         stat("history not masked", unmasked.to_string(), level(unmasked, WARN)),
+        stat("backups of resolved secrets", r.resolved_backups.to_string(), level(r.resolved_backups, WARN)),
         stat("ignored (false positives)", secrets.iter().filter(|s| s.progress.ignored).count().to_string(), Color::Reset),
         stat("flagged hosts", count(Verdict::Flagged).to_string(), level(count(Verdict::Flagged), BAD)),
         stat("unknown hosts", count(Verdict::Unknown).to_string(), level(count(Verdict::Unknown), WARN)),
@@ -346,6 +347,12 @@ fn draw_secrets(frame: &mut Frame, app: &App, area: Rect) {
         lines.push(step(s.progress.masked, "2. Mask it in the history", if s.progress.masked { "u undoes" } else { "m" }));
         lines.push(Line::default());
         lines.push(Line::from(match (s.progress.rotated, s.progress.masked) {
+            (true, true) if fix::has_backup(&app.env.state, &s.id) => vec![
+                colored("Resolved. ", GOOD),
+                dim("egrix's backup still holds the value: "),
+                colored("egrix fix --forget", ACCENT),
+                dim(" deletes it."),
+            ],
             (true, true) => vec![colored("Resolved.", GOOD)],
             (false, true) => vec![colored("Masked, but the credential is still valid until you rotate it.", WARN)],
             _ => vec![colored("enter", ACCENT), dim(" shows the transcript. "), colored("i", ACCENT), dim(" marks a false positive.")],

@@ -64,7 +64,13 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Some(Command::Scan { filter, output }) => commands::scan(&filter, &output),
         Some(Command::Secrets { filter, output, group, show }) => commands::secrets(&filter, &output, group, show.as_deref()),
         Some(Command::Egress { filter, output, show, all }) => commands::egress(&filter, &output, show.as_deref(), all),
-        Some(Command::Fix { filter, id, undo, yes }) => commands::fix(&filter, id.as_deref(), undo, yes),
+        Some(Command::Fix { filter, id, undo, forget, yes }) => {
+            if forget {
+                commands::forget(&filter, id.as_deref(), yes)
+            } else {
+                commands::fix(&filter, id.as_deref(), undo, yes)
+            }
+        }
         Some(Command::Mark { id, rotated, ignored, clear }) => commands::mark(&id, rotated, ignored, clear),
         Some(Command::Verify { id, all, filter }) => commands::verify(id.as_deref(), all, &filter),
         Some(Command::Hosts { action }) => commands::hosts(&action),

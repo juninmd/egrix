@@ -390,8 +390,13 @@ impl App {
     }
 
     pub fn ask_unmask_all(&mut self) {
-        let ids: Vec<String> =
-            self.secrets().into_iter().map(|i| &self.report.secrets[i]).filter(|s| s.progress.masked).map(|s| s.id.clone()).collect();
+        let ids: Vec<String> = self
+            .secrets()
+            .into_iter()
+            .map(|i| &self.report.secrets[i])
+            .filter(|s| s.progress.masked && fix::has_backup(&self.env.state, &s.id))
+            .map(|s| s.id.clone())
+            .collect();
         if ids.is_empty() {
             self.info("Undo all", vec!["Nothing in this list is masked.".into()]);
             return;
@@ -488,7 +493,7 @@ impl App {
                 let mut failure = None;
                 for id in ids {
                     let Some(secret) = self.report.secrets.iter().find(|s| s.id == id).cloned() else { continue };
-                    let result = fix::mask(&self.env.paths, &mut self.env.state, &secret);
+                    let result = fix::mask(&self.env.paths, &self.env.rules, &mut self.env.state, &secret);
                     self.env.state.known.insert(id.clone());
                     self.revealed.remove(&id);
                     if let Err(error) = result {

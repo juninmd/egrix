@@ -61,8 +61,11 @@ pub enum Command {
         #[arg(long, value_name = "ID")]
         id: Option<String>,
         /// Put masked secrets back instead
-        #[arg(long)]
+        #[arg(long, conflicts_with = "forget")]
         undo: bool,
+        /// Delete the backups of resolved secrets (rotated and masked); undo is then impossible
+        #[arg(long)]
+        forget: bool,
         /// Do not ask for confirmation
         #[arg(long, short)]
         yes: bool,

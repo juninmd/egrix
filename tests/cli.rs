@@ -303,3 +303,51 @@ fn a_saved_acceptance_is_listed_as_still_valid() {
     assert!(text.contains("1 still valid"), "{text}");
     assert!(text.contains("the provider still accepts first"), "{text}");
 }
+
+/// Every file under the backup folder, read as text.
+fn backups(home: &Path) -> Vec<String> {
+    let dir = home.join(".local/share/egrix/backup");
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+        for file in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+            out.push(fs::read_to_string(file.path()).unwrap());
+        }
+    }
+    out
+}
+
+#[test]
+fn backups_drop_other_masked_values_and_forget_deletes_resolved_ones() {
+    let home = home();
+    let aws = format!("AKIA{}", "IOSFODNN7EXAMPLE");
+    let file = home.path().join(".claude/projects/shop/s1.jsonl");
+    let mut text = transcript(home.path());
+    text.push_str(&format!("{{\"type\":\"user\",\"message\":{{\"content\":\"AWS_ACCESS_KEY_ID={aws}\"}}}}\n"));
+    fs::write(&file, text).unwrap();
+
+    let json: serde_json::Value = serde_json::from_str(&stdout(&egrix(home.path(), &["secrets", "--json"]))).unwrap();
+    let id =
+        |rule: &str| json["secrets"].as_array().unwrap().iter().find(|s| s["rule"] == rule).unwrap()["id"].as_str().unwrap().to_string();
+    let (gh, key) = (id("github-token"), id("aws-access-key-id"));
+
+    assert_eq!(egrix(home.path(), &["fix", "--id", &gh, "--yes"]).status.code(), Some(0));
+    assert!(backups(home.path()).iter().any(|b| b.contains(&aws)), "the first backup is a copy of the whole file");
+    assert_eq!(egrix(home.path(), &["fix", "--id", &key, "--yes"]).status.code(), Some(0));
+    let gh_backup: Vec<String> = backups(home.path()).into_iter().filter(|b| b.contains(&token())).collect();
+    assert_eq!(gh_backup.len(), 1);
+    assert!(!gh_backup[0].contains(&aws), "masking the AWS key also took it out of the other backup");
+
+    let refused = egrix(home.path(), &["fix", "--forget", "--id", &gh, "--yes"]);
+    assert_eq!(refused.status.code(), Some(2), "not rotated yet: the backup is the only undo");
+    egrix(home.path(), &["mark", &gh, "--rotated"]);
+    egrix(home.path(), &["mark", &key, "--rotated"]);
+    let summary = stdout(&egrix(home.path(), &["scan"]));
+    assert!(summary.contains("2 resolved secrets are still in egrix's backups"), "{summary}");
+
+    assert_eq!(egrix(home.path(), &["fix", "--forget", "--yes"]).status.code(), Some(0));
+    assert!(backups(home.path()).is_empty());
+    assert!(!stdout(&egrix(home.path(), &["scan"])).contains("backups"));
+    assert!(stdout(&egrix(home.path(), &["fix", "--undo", "--yes"])).contains("Nothing to restore"));
+    let shown = stdout(&egrix(home.path(), &["secrets"]));
+    assert!(shown.contains(&gh[..8]), "still listed as masked and rotated: {shown}");
+}

@@ -92,7 +92,7 @@ pub fn egress(filter: &Filter, output: &Output, show: Option<&str>, all: bool) -
 
 pub fn fix(filter: &Filter, id: Option<&str>, undo: bool, yes: bool) -> Result<ExitCode> {
     let (mut env, report) = load(filter)?;
-    let wanted = |s: &&Secret| !s.progress.ignored && s.progress.masked == undo;
+    let wanted = |s: &&Secret| !s.progress.ignored && s.progress.masked == undo && (!undo || fix::has_backup(&env.state, &s.id));
     let targets: Vec<&Secret> = match id {
         Some(id) => vec![find_secret(&report, id)?].into_iter().filter(wanted).collect(),
         None => report.secrets.iter().filter(wanted).collect(),
@@ -119,7 +119,8 @@ pub fn fix(filter: &Filter, id: Option<&str>, undo: bool, yes: bool) -> Result<E
     let mut done = 0;
     let mut failure = None;
     for s in targets {
-        let result = if undo { fix::unmask(&env.rules, &mut env.state, &s.id) } else { fix::mask(&env.paths, &mut env.state, s) };
+        let result =
+            if undo { fix::unmask(&env.rules, &mut env.state, &s.id) } else { fix::mask(&env.paths, &env.rules, &mut env.state, s) };
         match result {
             Ok(files) => done += usize::from(files > 0),
             Err(error) => {
@@ -133,6 +134,45 @@ pub fn fix(filter: &Filter, id: Option<&str>, undo: bool, yes: bool) -> Result<E
     if let Some(error) = failure {
         return Err(error).context("some files could not be changed; what did change is saved");
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `fix --forget`: delete the backups of resolved secrets, the last copies of
+/// their values that egrix itself made.
+pub fn forget(filter: &Filter, id: Option<&str>, yes: bool) -> Result<ExitCode> {
+    let (mut env, report) = load(filter)?;
+    let kept = |s: &&Secret| s.progress.masked && fix::has_backup(&env.state, &s.id);
+    let targets: Vec<&Secret> = match id {
+        Some(id) => {
+            let s = find_secret(&report, id)?;
+            if !s.progress.masked {
+                bail!("{} is not masked, so there is no backup; run `egrix fix --id {id}` first", s.rule);
+            }
+            if !s.progress.rotated {
+                bail!("{} is not rotated yet; its backup is the only way to undo the mask. Rotate it first", s.rule);
+            }
+            vec![s].into_iter().filter(kept).collect()
+        }
+        None => report.secrets.iter().filter(|s| s.progress.rotated).filter(kept).collect(),
+    };
+    if targets.is_empty() {
+        println!("No backup of a resolved secret to delete.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!("Delete the backups of {}:", plural(targets.len(), "resolved secret"));
+    for s in &targets {
+        println!("  {} {}  {}  {}", &s.id[..8], s.rule, s.preview, s.location.repo_name());
+    }
+    println!("They hold the original values. Without them, `egrix fix --undo` cannot put these back.");
+    if !yes && !confirm("Proceed?")? {
+        println!("Nothing changed.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let ids: Vec<String> = targets.iter().map(|s| s.id.clone()).collect();
+    let result = fix::forget(&mut env.state, &ids);
+    env.save_state()?;
+    let files = result.context("some backups could not be deleted; the others are gone")?;
+    println!("Deleted {} of {}.", plural(files, "backup file"), plural(ids.len(), "secret"));
     Ok(ExitCode::SUCCESS)
 }
 

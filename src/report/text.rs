@@ -182,6 +182,22 @@ fn host_rows(hosts: &[&Host], r: &Report, st: Style) -> String {
 }
 
 fn next_step(r: &Report, st: Style) -> String {
+    let backups = if r.resolved_backups > 0 {
+        format!(
+            "\n{}\n",
+            st.warn(&format!(
+                "{} {} still in egrix's backups with the original value. Delete the backups with `egrix fix --forget`.",
+                plural(r.resolved_backups, "resolved secret"),
+                if r.resolved_backups == 1 { "is" } else { "are" }
+            ))
+        )
+    } else {
+        String::new()
+    };
+    format!("{}{backups}", open_steps(r, st))
+}
+
+fn open_steps(r: &Report, st: Style) -> String {
     let open: Vec<&Secret> = r.open_secrets().collect();
     if open.is_empty() {
         return if r.scanned_files == 0 { format!("\n{}\n", st.dim("No agent history found on this machine.")) } else { String::new() };

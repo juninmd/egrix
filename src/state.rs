@@ -47,6 +47,9 @@ pub struct Masked {
     pub preview: String,
     pub location: Location,
     pub edits: Vec<Edit>,
+    /// The backups were deleted (`egrix fix --forget`): there is no undo.
+    #[serde(default)]
+    pub forgotten: bool,
 }
 
 /// One transcript file that was rewritten, and the copy made before.

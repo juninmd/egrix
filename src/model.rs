@@ -217,6 +217,8 @@ pub struct Report {
     pub today: Day,
     pub secrets: Vec<Secret>,
     pub hosts: Vec<Host>,
+    /// Resolved secrets whose backup, with the original value, is still on disk.
+    pub resolved_backups: usize,
 }
 
 impl Report {

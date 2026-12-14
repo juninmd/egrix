@@ -1,6 +1,7 @@
 //! The scan: read every transcript once, collect secrets and hosts, attach
 //! what the user already decided. Produces a [`Report`]; prints nothing.
 
+use crate::fix;
 use crate::git::RepoResolver;
 use crate::hosts::{self, HostLists};
 use crate::model::{Agent, Host, Location, Progress, Repo, Report, Secret, Verdict};
@@ -80,7 +81,9 @@ pub fn scan_with(env: &Env, opts: &Options, progress: &mut dyn FnMut(usize, usiz
     }
     progress(transcripts.len(), transcripts.len());
     let (secrets, hosts) = collector.finish(today);
-    Report { scanned_files: transcripts.len(), agents, today, secrets, hosts }
+    let state = &env.state;
+    let resolved_backups = state.masked.keys().filter(|id| state.rotated.contains(*id) && fix::has_backup(state, id)).count();
+    Report { scanned_files: transcripts.len(), agents, today, secrets, hosts, resolved_backups }
 }
 
 struct Collector<'a> {
