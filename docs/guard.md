@@ -9,6 +9,12 @@
 2. **Tool calls.** A tool call is denied when one of its path arguments
    (`file_path`, `filePath`, `path`, `Path`, …) or a word of its shell command
    (`command`, `CommandLine`) names a file that usually holds credentials.
+3. **Tool output.** When a tool's result holds a credential (a command that
+   printed a token, a config file the path check does not know), each value is
+   replaced with `[REDACTED:<rule>]` before the model reads it, and you get a
+   warning to rotate it. The tool has already run and the value was on your
+   screen, so this protects the model's context, not the credential: it may
+   also be saved in the transcript, where `egrix scan` finds it.
 
 The hook reads the agent's JSON event on stdin and prints the agent's own
 decision format on stdout. It never touches the network, writes no file and
@@ -47,6 +53,10 @@ Merge the output into `~/.claude/settings.json` (every project) or
   block message does not repeat it;
 - a `PreToolUse` hook on every tool, answering `permissionDecision: "deny"`
   with a reason Claude reads;
+- a `PostToolUse` hook on every tool. On a credential in `tool_response` it
+  answers `updatedToolOutput` with the same object and every string in it
+  redacted (for Bash: `stdout`, `stderr`, `interrupted`, `isImage`), plus
+  `additionalContext` telling Claude why and a `systemMessage` for you;
 - `permissions.deny` rules such as `Read(.env)` and `Read(~/.aws/credentials)`.
   Claude Code applies `Read` deny rules to Read, Grep, Glob and `@file`
   mentions on its own, a second layer that does not depend on the hook.
@@ -66,6 +76,9 @@ Or commit it as `.github/hooks/egrix.json` in a repository.
 
 - `preToolUse`: denies with `permissionDecision: "deny"`. Copilot sends
   `toolArgs` as a JSON string; egrix parses it.
+- `postToolUse`: on a credential in `toolResult.textResultForLlm`, answers
+  `modifiedResult` with the text redacted. The reference documents
+  `modifiedResult` as honored by config-file command hooks.
 - Prompts: Copilot CLI cannot block a prompt from a config-file hook. The
   output of `userPromptSubmitted` command hooks is dropped (`modifiedPrompt`
   works only for SDK hooks). egrix therefore answers `userPromptTransformed`
@@ -91,7 +104,9 @@ plugin API, `@opencode-ai/plugin` 1.19) that calls `egrix guard opencode`:
   before it is stored and sent, and shows a toast;
 - `experimental.chat.messages.transform`: redacts the history sent on each
   model call, older messages included;
-- `tool.execute.before`: throws, which refuses the tool call with egrix's reason.
+- `tool.execute.before`: throws, which refuses the tool call with egrix's reason;
+- `tool.execute.after`: redacts `output.output`, the text the model reads, and
+  shows a toast.
 
 The plugin fails closed: if `egrix` cannot run, the message or tool call fails
 with the error. Set `EGRIX_BIN` if `egrix` is not on opencode's `PATH`.
@@ -113,6 +128,8 @@ Put the output in `~/.gemini/config/hooks.json` (every workspace) or
   `read_file` with `Path`, `run_command` with `CommandLine`) and
   `decision: "allow"` otherwise, which hands the call to the normal permission
   flow.
+- `PostToolUse`: on a credential in `result`, answers `overwriteResult` with
+  the text redacted. Antigravity documents it from App v2.38.0 and CLI v1.5.21.
 
 Because `PreInvocation` stops every call while the last prompt holds the
 credential, send a new prompt without it to continue.
@@ -121,9 +138,11 @@ credential, send a new prompt without it to continue.
 
 - Rules find known credential shapes. A password with no recognizable shape
   goes through.
-- A hook sees only what the agent shows it. Secrets that reach the model
-  another way (an MCP tool's output, a file read by a tool the path check does
-  not understand) are caught later by `egrix scan`, not here.
+- A hook sees only what the agent shows it. A secret that reaches the model
+  some other way (a subagent, an agent without a tool-output hook) is caught
+  later by `egrix scan`, not here.
+- Output redaction runs after the tool. Whatever the command did with the
+  credential is done, and the value may be in the transcript: rotate it.
 - A blocked or redacted prompt can still land in local history depending on
   the agent. Rotate a credential you pasted, then mask it with `egrix fix`.
 

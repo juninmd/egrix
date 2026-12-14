@@ -9,6 +9,9 @@
     ],
     "preToolUse": [
       { "type": "command", "bash": "egrix guard copilot", "powershell": "egrix guard copilot", "timeoutSec": 10 }
+    ],
+    "postToolUse": [
+      { "type": "command", "bash": "egrix guard copilot", "powershell": "egrix guard copilot", "timeoutSec": 10 }
     ]
   }
 }

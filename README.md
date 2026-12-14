@@ -206,6 +206,8 @@ stopped on the way in instead of found later:
   `.env.example`, SSH and PGP keys, `*.pem`/`*.key`, `~/.aws/credentials`,
   `~/.docker/config.json`, `~/.kube/config`, `.npmrc`, `.netrc`, …) is denied,
   whether it is a file read or a shell command such as `cat .env`.
+- a **tool's output** that holds a credential, such as a command that printed
+  a token, is redacted before the model reads it, and you are told to rotate it.
 
 ```sh
 egrix guard claude --print-config       # hooks + Read deny rules for settings.json
@@ -214,12 +216,12 @@ egrix guard antigravity --print-config  # ~/.gemini/config/hooks.json or .agents
 egrix guard opencode --print-config > ~/.config/opencode/plugins/egrix-guard.js
 ```
 
-| Agent | Prompt with a secret | Tool reading a secrets file |
-| --- | --- | --- |
-| Claude Code | blocked (`UserPromptSubmit`) | denied (`PreToolUse` + `Read` deny rules) |
-| GitHub Copilot CLI | redacted (`userPromptTransformed`) | denied (`preToolUse`) |
-| opencode | redacted (`chat.message` plugin hook) | denied (`tool.execute.before`) |
-| Antigravity (`agy`) | model call stopped (`PreInvocation`) | denied (`PreToolUse`) |
+| Agent | Prompt with a secret | Tool reading a secrets file | Secret in tool output |
+| --- | --- | --- | --- |
+| Claude Code | blocked (`UserPromptSubmit`) | denied (`PreToolUse` + `Read` deny rules) | redacted (`PostToolUse`) |
+| GitHub Copilot CLI | redacted (`userPromptTransformed`) | denied (`preToolUse`) | redacted (`postToolUse`) |
+| opencode | redacted (`chat.message` plugin hook) | denied (`tool.execute.before`) | redacted (`tool.execute.after`) |
+| Antigravity (`agy`) | model call stopped (`PreInvocation`) | denied (`PreToolUse`) | redacted (`PostToolUse`) |
 
 Your own rules in `~/.config/egrix/rules/` apply here too. A hook never
 touches the network or writes a file. See [docs/guard.md](https://github.com/juninmd/egrix/blob/main/docs/guard.md) for

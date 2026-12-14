@@ -4,11 +4,13 @@
 //! through, block it or redact it. Pure over JSON, so every agent's contract
 //! is testable without spawning anything.
 //!
-//! Two checks, shared by every agent:
+//! Three checks, shared by every agent:
 //! - a prompt is matched against the same secret rules a scan uses;
 //! - a tool call is denied when one of its path arguments, or a word of its
 //!   shell command, names a file that usually holds credentials (`.env`,
-//!   private keys, cloud and registry credentials).
+//!   private keys, cloud and registry credentials);
+//! - a tool's output (a command that printed a token, a file read under a
+//!   name the path check does not know) is redacted before the model reads it.
 
 use crate::rules::{self, RuleSet};
 use serde_json::{json, Map, Value};
@@ -16,13 +18,13 @@ use serde_json::{json, Map, Value};
 /// Agents whose hooks `egrix guard` speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Hook {
-    /// Claude Code: `UserPromptSubmit` and `PreToolUse` command hooks
+    /// Claude Code: `UserPromptSubmit`, `PreToolUse` and `PostToolUse` command hooks
     Claude,
-    /// GitHub Copilot CLI: `userPromptTransformed`, `userPromptSubmitted` and `preToolUse`
+    /// GitHub Copilot CLI: `userPromptTransformed`, `userPromptSubmitted`, `preToolUse` and `postToolUse`
     Copilot,
     /// opencode, through the plugin printed by `--print-config`
     Opencode,
-    /// Google Antigravity (`agy`): `PreInvocation` and `PreToolUse`
+    /// Google Antigravity (`agy`): `PreInvocation`, `PreToolUse` and `PostToolUse`
     Antigravity,
 }
 
@@ -85,6 +87,25 @@ fn claude(event: &Value, rules: &RuleSet) -> Answer {
             })),
             None => Answer::none(),
         },
+        // The tool already ran; what is left to protect is the model's
+        // context. `updatedToolOutput` must keep the tool's own output shape,
+        // so only the strings inside it are rewritten.
+        Some("PostToolUse") => {
+            let Some(response) = event.get("tool_response") else { return Answer::none() };
+            let (redacted, found) = redact_value(rules, response);
+            if found.is_empty() {
+                return Answer::none();
+            }
+            let tool = str_field(event, "tool_name").unwrap_or("tool");
+            Answer::out(json!({
+                "systemMessage": output_message(&found, tool),
+                "hookSpecificOutput": {
+                    "hookEventName": "PostToolUse",
+                    "additionalContext": model_note(&found),
+                    "updatedToolOutput": redacted,
+                },
+            }))
+        }
         _ => Answer::none(),
     }
 }
@@ -96,6 +117,22 @@ fn claude(event: &Value, rules: &RuleSet) -> Answer {
 fn copilot(event: &Value, rules: &RuleSet) -> Answer {
     if event.get("hook_event_name").is_some() {
         return claude(event, rules);
+    }
+    // `postToolUse`: `modifiedResult` replaces what the model reads, and the
+    // reference says config-file command hooks may return it.
+    if let Some(text) = event.pointer("/toolResult/textResultForLlm").and_then(Value::as_str) {
+        let found = findings(rules, text);
+        if found.is_empty() {
+            return Answer::none();
+        }
+        let tool = str_field(event, "toolName").unwrap_or("tool");
+        return Answer {
+            stdout: Some(json!({
+                "modifiedResult": { "resultType": "success", "textResultForLlm": redact(rules, text) },
+                "additionalContext": model_note(&found),
+            })),
+            stderr: Some(output_message(&found, tool)),
+        };
     }
     if event.get("toolName").is_some() {
         let args = match event.get("toolArgs") {
@@ -129,7 +166,8 @@ fn copilot(event: &Value, rules: &RuleSet) -> Answer {
 
 /// opencode has no command hooks; the plugin calls `egrix guard opencode`
 /// with a small protocol of its own:
-/// - `{"event":"redact","texts":[..]}` -> `{"texts":[..],"findings":[..]}`
+/// - `{"event":"redact","texts":[..]}` -> `{"texts":[..],"findings":[..],"message":..}`;
+///   `"tool":"bash"` marks the texts as that tool's output
 /// - `{"event":"tool","tool":"read","args":{..}}` -> `{"deny":"reason"}` or `{}`
 fn opencode(event: &Value, rules: &RuleSet) -> Answer {
     match str_field(event, "event") {
@@ -138,7 +176,11 @@ fn opencode(event: &Value, rules: &RuleSet) -> Answer {
             let found: Vec<Finding> = texts.iter().flat_map(|t| findings(rules, t)).collect();
             let out: Vec<String> = texts.iter().map(|t| redact(rules, t)).collect();
             let ids: Vec<&str> = found.iter().map(|f| f.rule.as_str()).collect();
-            let message = (!found.is_empty()).then(|| redacted_message(&found));
+            // With `tool` set, the texts are that tool's output, not a prompt.
+            let message = (!found.is_empty()).then(|| match str_field(event, "tool") {
+                Some(tool) => output_message(&found, tool),
+                None => redacted_message(&found),
+            });
             Answer::out(json!({ "texts": out, "findings": ids, "message": message }))
         }
         Some("tool") => match event.get("args").and_then(denial) {
@@ -163,6 +205,15 @@ fn antigravity(event: &Value, rules: &RuleSet) -> Answer {
                 "injectSteps": [{ "errorMessage": { "userMessage": prompt_message(&found) } }],
                 "terminationBehavior": "terminate",
             }))
+        }
+        Some("PostToolUse") => {
+            let result = str_field(event, "result").unwrap_or_default();
+            let found = findings(rules, result);
+            if found.is_empty() {
+                return Answer::out(json!({}));
+            }
+            let tool = event.pointer("/toolCall/name").and_then(Value::as_str).unwrap_or("tool");
+            Answer { stdout: Some(json!({ "overwriteResult": redact(rules, result) })), stderr: Some(output_message(&found, tool)) }
         }
         Some("PreToolUse") => {
             let args = event.pointer("/toolCall/args").cloned().unwrap_or(Value::Null);
@@ -209,6 +260,33 @@ pub fn redact(rules: &RuleSet, text: &str) -> String {
     out
 }
 
+/// `value` with every string inside it redacted, and what was found. Keys and
+/// non-string values are left alone, so the shape the agent expects survives.
+pub fn redact_value(rules: &RuleSet, value: &Value) -> (Value, Vec<Finding>) {
+    fn walk(rules: &RuleSet, v: &Value, found: &mut Vec<Finding>) -> Value {
+        match v {
+            Value::String(s) => {
+                let here = findings(rules, s);
+                if here.is_empty() {
+                    return v.clone();
+                }
+                for f in here {
+                    if !found.contains(&f) {
+                        found.push(f);
+                    }
+                }
+                Value::String(redact(rules, s))
+            }
+            Value::Array(a) => Value::Array(a.iter().map(|x| walk(rules, x, found)).collect()),
+            Value::Object(map) => Value::Object(map.iter().map(|(k, x)| (k.clone(), walk(rules, x, found))).collect()),
+            _ => v.clone(),
+        }
+    }
+    let mut found = Vec::new();
+    let out = walk(rules, value, &mut found);
+    (out, found)
+}
+
 fn credentials(n: usize) -> String {
     if n == 1 {
         "1 credential".to_string()
@@ -228,6 +306,26 @@ fn prompt_message(found: &[Finding]) -> String {
          The prompt may still be saved in local history: run `egrix fix` to mask it there.",
         credentials(found.len()),
         listing(found)
+    )
+}
+
+/// For the person: the value was on their screen and may be in the agent's
+/// local history, so it still needs rotating.
+fn output_message(found: &[Finding], tool: &str) -> String {
+    format!(
+        "egrix hid {} in the {tool} output from the model ({}). The value was still printed and may be saved in the \
+         local transcript: rotate it, then run `egrix fix` to mask it there.",
+        credentials(found.len()),
+        listing(found)
+    )
+}
+
+/// For the model: why part of the output reads `[REDACTED:<rule>]`.
+fn model_note(found: &[Finding]) -> String {
+    format!(
+        "egrix replaced {} in this tool output with [REDACTED:<rule>]. Do not try to recover or print the value; \
+         tell the user it should be rotated.",
+        credentials(found.len())
     )
 }
 
@@ -441,6 +539,9 @@ mod tests {
         assert!(answer(Hook::Opencode, &tool, &rules()).stdout.unwrap()["deny"].is_string());
         let ok = json!({ "event": "tool", "tool": "read", "args": { "filePath": "/p/README.md" } });
         assert_eq!(answer(Hook::Opencode, &ok, &rules()).stdout.unwrap(), json!({}));
+        let output = json!({ "event": "redact", "tool": "bash", "texts": [format!("k={}", token())] });
+        let out = answer(Hook::Opencode, &output, &rules()).stdout.unwrap();
+        assert!(out["message"].as_str().unwrap().contains("bash output"));
     }
 
     #[test]
@@ -456,6 +557,54 @@ mod tests {
         assert_eq!(answer(Hook::Antigravity, &tool(json!({ "Path": "C:\\app\\.env" })), &rules()).stdout.unwrap()["decision"], "deny");
         let run = tool(json!({ "CommandLine": "cargo test" }));
         assert_eq!(answer(Hook::Antigravity, &run, &rules()).stdout.unwrap(), json!({ "decision": "allow" }));
+    }
+
+    #[test]
+    fn claude_redacts_a_token_in_tool_output_and_keeps_its_shape() {
+        let event = json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_input": { "command": "cat deploy/registry.yml" },
+            "tool_response": { "stdout": format!("user: bot\npassword: {}\n", token()), "stderr": "", "interrupted": false, "isImage": false },
+        });
+        let out = answer(Hook::Claude, &event, &rules()).stdout.unwrap();
+        let updated = &out["hookSpecificOutput"]["updatedToolOutput"];
+        assert_eq!(updated["stdout"], "user: bot\npassword: [REDACTED:github-token]\n");
+        assert_eq!(updated["interrupted"], false);
+        assert_eq!(updated["isImage"], false);
+        let shown = out.to_string();
+        assert!(!shown.contains(&token()), "{shown}");
+        assert!(out["systemMessage"].as_str().unwrap().contains("github-token"));
+
+        let clean = json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_response": { "stdout": "ok" } });
+        assert_eq!(answer(Hook::Claude, &clean, &rules()), Answer::none());
+        let failed = json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_response": format!("error near {}", token()) });
+        let out = answer(Hook::Claude, &failed, &rules()).stdout.unwrap();
+        assert_eq!(out["hookSpecificOutput"]["updatedToolOutput"], "error near [REDACTED:github-token]");
+    }
+
+    #[test]
+    fn copilot_replaces_the_tool_result_the_model_reads() {
+        let event = json!({
+            "toolName": "bash",
+            "toolArgs": "{\"command\":\"env\"}",
+            "toolResult": { "resultType": "success", "textResultForLlm": format!("GH_TOKEN={}", token()) },
+        });
+        let out = answer(Hook::Copilot, &event, &rules());
+        let stdout = out.stdout.unwrap();
+        assert_eq!(stdout["modifiedResult"], json!({ "resultType": "success", "textResultForLlm": "GH_TOKEN=[REDACTED:github-token]" }));
+        assert!(out.stderr.unwrap().contains("github-token"));
+        let clean = json!({ "toolName": "bash", "toolResult": { "resultType": "success", "textResultForLlm": "ok" } });
+        assert_eq!(answer(Hook::Copilot, &clean, &rules()), Answer::none());
+    }
+
+    #[test]
+    fn antigravity_overwrites_a_tool_result_with_a_secret() {
+        let event = json!({ "hookEventName": "PostToolUse", "toolCall": { "name": "run_command" }, "result": format!("t={}", token()) });
+        let out = answer(Hook::Antigravity, &event, &rules()).stdout.unwrap();
+        assert_eq!(out["overwriteResult"], "t=[REDACTED:github-token]");
+        let clean = json!({ "hookEventName": "PostToolUse", "toolCall": { "name": "run_command" }, "result": "fine" });
+        assert_eq!(answer(Hook::Antigravity, &clean, &rules()).stdout.unwrap(), json!({}));
     }
 
     #[test]
