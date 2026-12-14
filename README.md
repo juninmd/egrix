@@ -111,6 +111,13 @@ and Airtable. Anything else is reported as not checkable (`--all` counts those).
 A generic `sk-` key goes to OpenAI only when its shape is one OpenAI issues. `verify` exits `1`
 when at least one credential is still valid.
 
+egrix keeps each clear answer (`valid` or `invalid`, the provider and the
+day, never the value) in `state.json`, so the dashboard and `egrix secrets`
+still show it after masking and in later sessions, with credentials that still
+work listed first. A rejection is proof of rotation: the secret is marked as
+rotated for you. An acceptance takes back a rotated mark, since the same value
+still works. So the safest order is verify, rotate, verify again, then mask.
+
 ## The dashboard
 
 Run `egrix` in a terminal. Three screens, one key each. The first frame shows
@@ -307,7 +314,7 @@ repository being scanned, so a cloned project cannot switch detection off.
 | --- | --- |
 | `~/.config/egrix/hosts.toml` | your allow and deny lists |
 | `~/.config/egrix/rules/*.toml` | your rules |
-| `~/.config/egrix/state.json` | baseline, and what you rotated, masked or ignored |
+| `~/.config/egrix/state.json` | baseline, what you rotated, masked or ignored, and the providers' last answers |
 | `~/.local/share/egrix/backup/` | originals of masked files |
 
 `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are honored. State stores fingerprints

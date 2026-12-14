@@ -142,6 +142,7 @@ impl Collector<'_> {
                             occurrences: 1,
                             new: false,
                             progress: Progress::default(),
+                            check: None,
                         });
                     }
                 }
@@ -192,6 +193,7 @@ impl Collector<'_> {
         for s in &mut self.secrets {
             s.new = !state.known.contains(&s.id);
             s.progress = Progress { rotated: state.rotated.contains(&s.id), masked: false, ignored: state.ignored.contains(&s.id) };
+            s.check = state.checks.get(&s.id).cloned();
         }
         // Masked secrets are gone from the transcripts; list them from state so
         // the user still sees what is waiting for a rotation.
@@ -212,11 +214,15 @@ impl Collector<'_> {
                 occurrences: 0,
                 new: false,
                 progress: Progress { rotated: state.rotated.contains(id), masked: true, ignored: state.ignored.contains(id) },
+                check: state.checks.get(id).cloned(),
             });
         }
+        // Credentials the provider still accepts come first: they are the
+        // ones that can be used right now.
         self.secrets.sort_by(|a, b| {
-            (a.progress.ignored, a.severity, a.location.repo_name(), &a.rule).cmp(&(
+            (a.progress.ignored, !a.is_live(), a.severity, a.location.repo_name(), &a.rule).cmp(&(
                 b.progress.ignored,
+                !b.is_live(),
                 b.severity,
                 b.location.repo_name(),
                 &b.rule,

@@ -107,6 +107,27 @@ pub struct Progress {
     pub ignored: bool,
 }
 
+/// The last answer a provider gave about a credential (`egrix verify`). Only
+/// the verdict and the day: never the value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    /// `true` when the provider accepted the credential.
+    pub live: bool,
+    pub provider: String,
+    pub day: Day,
+}
+
+impl Check {
+    /// `valid` or `invalid`, as `egrix verify` prints it.
+    pub fn label(&self) -> &'static str {
+        if self.live {
+            "valid"
+        } else {
+            "invalid"
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Secret {
     /// Stable id: a truncated SHA-256 of rule and value. Never the value.
@@ -126,11 +147,22 @@ pub struct Secret {
     /// Not in the baseline yet.
     pub new: bool,
     pub progress: Progress,
+    /// The provider's last answer, if the user asked for one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check: Option<Check>,
 }
 
 impl Secret {
     pub fn is_open(&self) -> bool {
         !self.progress.ignored && !(self.progress.rotated && self.progress.masked)
+    }
+    /// The provider said, last time it was asked, that the credential works.
+    pub fn is_live(&self) -> bool {
+        self.check.as_ref().is_some_and(|c| c.live)
+    }
+    /// The rotation is backed by the provider rejecting the credential.
+    pub fn rotation_confirmed(&self) -> bool {
+        self.progress.rotated && self.check.as_ref().is_some_and(|c| !c.live)
     }
 }
 
@@ -239,6 +271,7 @@ mod tests {
             occurrences: 1,
             new: false,
             progress,
+            check: None,
         }
     }
 

@@ -274,6 +274,7 @@ mod tests {
             occurrences: 1,
             new: false,
             progress: Default::default(),
+            check: None,
         };
         let mut state = State::default();
 

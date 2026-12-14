@@ -83,7 +83,8 @@ pub struct App {
     pub period: usize,
     pub show_remote: bool,
     pub revealed: HashSet<String>,
-    /// What each provider said, by secret id. Kept for this session only.
+    /// What each provider said in this session, by secret id. Clear answers
+    /// are also saved in the state and show up in the next session.
     pub checks: HashMap<String, Outcome>,
     /// A confirmed check, run after the next frame so "checking…" is on screen.
     pub checking: Option<String>,
@@ -440,7 +441,20 @@ impl App {
             Some(value) => verify::check(&s.rule, value),
             None => Outcome::Unsupported,
         };
+        let provider = s.value.as_deref().and_then(|v| verify::provider(&s.rule, v));
+        let note = commands::record(&mut self.env.state, s, &outcome, provider, self.report.today);
+        let state = &self.env.state;
+        if let Some(s) = self.report.secrets.iter_mut().find(|s| s.id == id) {
+            s.check = state.checks.get(&id).cloned();
+            s.progress.rotated = state.rotated.contains(&id);
+            s.new = false;
+        }
         self.checks.insert(id, outcome);
+        if let Err(e) = self.save() {
+            self.info("Verify", vec![format!("The answer could not be saved: {e:#}")]);
+        } else if let Some(note) = note {
+            self.info("Verify", vec![note]);
+        }
     }
 
     pub fn set_host(&mut self, allow: bool) -> Result<()> {

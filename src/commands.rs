@@ -4,11 +4,11 @@
 
 use crate::cli::{Filter, Group, HostsAction, Output, RulesAction};
 use crate::guard::{self, Hook};
-use crate::model::{Report, Secret};
+use crate::model::{Check, Report, Secret};
 use crate::report::{self, plural, Style};
 use crate::rules::RuleSet;
 use crate::scan::{self, Env, Options};
-use crate::state::State;
+use crate::state::{Rotation, State};
 use crate::{context, fix, hosts, time, verify};
 use anyhow::{bail, Context, Result};
 use std::io::{IsTerminal, Read, Write};
@@ -162,7 +162,7 @@ pub fn mark(id: &str, rotated: bool, ignored: bool, clear: bool) -> Result<ExitC
 }
 
 pub fn verify(id: Option<&str>, all: bool, filter: &Filter) -> Result<ExitCode> {
-    let (_, report) = load(filter)?;
+    let (mut env, report) = load(filter)?;
     let checkable = |s: &&Secret| s.value.as_deref().is_some_and(|v| verify::provider(&s.rule, v).is_some());
     let (targets, skipped): (Vec<&Secret>, usize) = match id {
         Some(id) => (vec![find_secret(&report, id)?], 0),
@@ -187,11 +187,35 @@ pub fn verify(id: Option<&str>, all: bool, filter: &Filter) -> Result<ExitCode> 
         valid += usize::from(outcome == verify::Outcome::Valid);
         let provider = s.value.as_deref().and_then(|v| verify::provider(&s.rule, v));
         println!("  {} {:<26} {:<14} {}", &s.id[..8], s.rule, outcome.label(), outcome.describe(provider));
+        if let Some(note) = record(&mut env.state, s, &outcome, provider, report.today) {
+            println!("  {:<8} {note}", "");
+        }
     }
+    env.save_state()?;
     if all {
         println!("{} checked, {valid} still valid{rest}.", plural(targets.len(), "secret"));
     }
     Ok(ExitCode::from(u8::from(valid > 0)))
+}
+
+/// Keep a clear answer from the provider and say what it changed about the
+/// rotation mark. Unclear answers are not kept: they prove nothing.
+pub fn record(state: &mut State, s: &Secret, outcome: &verify::Outcome, provider: Option<&str>, today: time::Day) -> Option<String> {
+    let live = match outcome {
+        verify::Outcome::Valid => true,
+        verify::Outcome::Invalid => false,
+        _ => return None,
+    };
+    let provider = provider.unwrap_or("the provider").to_string();
+    let check = Check { live, provider: provider.clone(), day: today };
+    match state.record_check(&s.id, check) {
+        Rotation::Confirmed => Some(format!(
+            "{provider} rejects it: marked as rotated.{}",
+            if s.progress.masked { "" } else { " Run `egrix fix` to mask the history." }
+        )),
+        Rotation::Disproved => Some(format!("{provider} still accepts it: the rotated mark is removed. Rotate it at the provider.")),
+        Rotation::Unchanged => None,
+    }
 }
 
 pub fn hosts(action: &HostsAction) -> Result<ExitCode> {

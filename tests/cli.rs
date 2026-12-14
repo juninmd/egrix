@@ -268,3 +268,38 @@ fn verify_needs_a_target_and_sends_nothing_when_there_is_none() {
     assert_eq!(none.status.code(), Some(0));
     assert!(stdout(&none).contains("No open secret here has a check."), "{}", stdout(&none));
 }
+
+/// The id `egrix secrets --json` gives the one secret in `home()`.
+fn secret_id(home: &Path) -> String {
+    let json: serde_json::Value = serde_json::from_str(&stdout(&egrix(home, &["secrets", "--json"]))).unwrap();
+    json["secrets"][0]["id"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_saved_rejection_shows_as_confirmed_rotation_after_masking() {
+    let home = home();
+    let id = secret_id(home.path());
+    let state = home.path().join(".config/egrix/state.json");
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    let check = serde_json::json!({ "rotated": [id], "checks": { &id: { "live": false, "provider": "GitHub", "day": 20000 } } });
+    fs::write(&state, check.to_string()).unwrap();
+    assert_eq!(egrix(home.path(), &["fix", "--yes"]).status.code(), Some(0));
+
+    let text = stdout(&egrix(home.path(), &["secrets", "--show", &id[..8]]));
+    assert!(text.contains("invalid (GitHub"), "{text}");
+    assert!(text.contains("confirmed by the provider"), "{text}");
+    let json = stdout(&egrix(home.path(), &["secrets", "--json"]));
+    assert!(json.contains("\"live\": false") && !json.contains(&token()), "{json}");
+}
+
+#[test]
+fn a_saved_acceptance_is_listed_as_still_valid() {
+    let home = home();
+    let id = secret_id(home.path());
+    let state = home.path().join(".config/egrix/state.json");
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    fs::write(&state, serde_json::json!({ "checks": { &id: { "live": true, "provider": "GitHub", "day": 20000 } } }).to_string()).unwrap();
+    let text = stdout(&egrix(home.path(), &["scan"]));
+    assert!(text.contains("1 still valid"), "{text}");
+    assert!(text.contains("the provider still accepts first"), "{text}");
+}
