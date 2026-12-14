@@ -1,0 +1,29 @@
+name: Validate
+
+# Shared PR gate from juninmd/base-actions. In this Rust repo it runs the
+# tech-agnostic parts: tracked secret files, Gitleaks + TruffleHog over the
+# PR's commit range (or the pushed range on main), and cargo-audit over
+# Cargo.lock. The Node/Python steps skip themselves (no package.json or
+# pyproject.toml). Build, clippy and tests stay in ci.yml.
+#
+# Referenced by @main on purpose: fleet policy, so central fixes reach every
+# repo on the next run.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    permissions:
+      contents: read
+    uses: juninmd/base-actions/.github/workflows/reusable-validate.yml@main
+    with:
+      # Report-only for now: an advisory shows up as a warning on the run
+      # instead of blocking unrelated PRs.
+      audit: true
+      audit-blocking: false

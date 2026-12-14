@@ -68,6 +68,11 @@ cargo clippy --all-targets --no-default-features --locked -- -D warnings
 - `--locked`: não altere o `Cargo.lock` sem necessidade; se adicionar ou
   atualizar dependência, faça commit do lock junto.
 - Build de release: `cargo build --release --locked`.
+- `.github/workflows/validate.yml` chama o `reusable-validate.yml` de
+  `juninmd/base-actions` (varredura de segredos no intervalo do PR e
+  `cargo audit`). Não remova: sem nenhum workflow do base-actions, o pr-guard
+  central converte os PRs deste repositório em rascunho. Fixture de teste com
+  segredo falso que o Gitleaks acusa leva `// gitleaks:allow` na linha.
 - Rodar localmente: `cargo run -- scan`, `cargo run -- secrets`,
   `cargo run -- egress` (sem subcomando abre o dashboard se houver terminal).
 
