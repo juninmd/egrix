@@ -148,7 +148,7 @@ it will touch before doing anything.
 
 ## How it looks
 
-Captured from v0.2.4 against a synthetic `HOME` with fake credentials; see
+Captured from a build after v0.4.1 (provider answers, guard status and backup counts on the Summary) against a synthetic `HOME` with fake credentials; see
 [`docs/screenshots`](docs/screenshots) for the fixture and the script that
 regenerates them.
 

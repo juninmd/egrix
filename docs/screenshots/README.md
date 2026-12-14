@@ -1,6 +1,6 @@
 # Dashboard screenshots
 
-Captured on Linux from a release build of `main` (v0.2.4), in a 128x34
+Captured on Linux from a release build after v0.4.1, in a 128x34
 pseudo-terminal rendered by xterm.js in headless Chromium. `capture/` holds
 everything that made them, so they can be regenerated whenever the dashboard
 changes:
