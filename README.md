@@ -254,13 +254,16 @@ setup per agent and what each one can and cannot stop.
 | Gemini CLI | `~/.gemini/tmp`, `~/.gemini/history` |
 | GitHub Copilot CLI | `~/.copilot/session-state`, `~/.copilot/logs` |
 | Antigravity | `~/.gemini/antigravity` |
+| opencode | `~/.local/share/opencode/storage` (JSON storage) |
 
 Each finding is attributed to a repository through the working directory the
 transcript recorded. The remote comes from reading `.git/config`: no `git`
 process is started and nothing is fetched.
 
-Not covered yet: Copilot Chat in VS Code, which stores history in a database
-rather than text files.
+Not covered yet: Copilot Chat in VS Code and newer opencode versions, which
+store history in a database rather than text files. For opencode, egrix reads
+the JSON storage of the versions that wrote it, and finds each part's
+repository through its session file.
 
 ## How masking works
 

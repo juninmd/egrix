@@ -74,6 +74,7 @@ pub fn scan_with(env: &Env, opts: &Options, progress: &mut dyn FnMut(usize, usiz
         secrets: Vec::new(),
         secret_index: HashMap::new(),
         hosts: HashMap::new(),
+        opencode_sessions: None,
     };
     for (done, transcript) in transcripts.iter().enumerate() {
         progress(done, transcripts.len());
@@ -94,6 +95,8 @@ struct Collector<'a> {
     secrets: Vec<Secret>,
     secret_index: HashMap<String, usize>,
     hosts: HashMap<String, (usize, Vec<Location>)>,
+    /// Built on the first opencode file, then reused.
+    opencode_sessions: Option<HashMap<String, String>>,
 }
 
 /// Session facts that transcripts state once and that hold for the lines after.
@@ -109,6 +112,9 @@ impl Collector<'_> {
         let content = String::from_utf8_lossy(&bytes);
         let modified = std::fs::metadata(&transcript.path).and_then(|m| m.modified()).map(time::day_of).unwrap_or_else(|_| time::today());
         let mut cursor = Cursor { repo: None, branch: None, day: modified };
+        if transcript.agent == Agent::Opencode {
+            cursor.repo = self.opencode_repo(&content);
+        }
 
         for (index, line) in content.lines().enumerate() {
             self.advance(&mut cursor, line);
@@ -160,6 +166,14 @@ impl Collector<'_> {
                 }
             }
         }
+    }
+
+    /// The repository of an opencode part file, through its session.
+    fn opencode_repo(&mut self, content: &str) -> Option<Repo> {
+        let session = serde_json::from_str::<serde_json::Value>(content).ok()?.get("sessionID")?.as_str()?.to_string();
+        let sessions = self.opencode_sessions.get_or_insert_with(|| sources::opencode_sessions(&self.env.paths.home));
+        let dir = sessions.get(&session)?.clone();
+        Some(self.repos.resolve(&dir))
     }
 
     /// Pick up `cwd`, `gitBranch` and `timestamp` when a line carries them.

@@ -378,3 +378,28 @@ fn guard_install_merges_into_claude_settings_and_status_reports_it() {
     assert!(stdout(&egrix(home.path(), &["guard", "claude", "--install", "--yes"])).contains("already on"));
     assert_eq!(egrix(home.path(), &["guard"]).status.code(), Some(2), "answering a hook needs an agent");
 }
+
+#[test]
+fn reads_opencode_parts_and_attributes_them_through_the_session() {
+    let home = home();
+    let repo = home.path().join("work/infra");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::write(repo.join(".git/config"), "[remote \"origin\"]\n\turl = https://github.com/acme/infra.git\n").unwrap();
+    let storage = home.path().join(".local/share/opencode/storage");
+    let session = storage.join("session/prj_1");
+    let part = storage.join("part/msg_1");
+    fs::create_dir_all(&session).unwrap();
+    fs::create_dir_all(&part).unwrap();
+    let dir = repo.display().to_string().replace('\\', "/");
+    fs::write(session.join("ses_1.json"), format!("{{\n  \"id\": \"ses_1\",\n  \"directory\": \"{dir}\"\n}}\n")).unwrap();
+    let token = format!("ghp_{}", "Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6J7k8");
+    let body =
+        serde_json::json!({ "id": "prt_1", "sessionID": "ses_1", "messageID": "msg_1", "type": "text", "text": format!("use {token}") });
+    fs::write(part.join("prt_1.json"), serde_json::to_string_pretty(&body).unwrap()).unwrap();
+
+    let text = stdout(&egrix(home.path(), &["secrets", "--agent", "opencode"]));
+    assert!(text.contains("infra") && text.contains("github-token") && text.contains("opencode"), "{text}");
+    assert!(!text.contains(&token));
+    assert_eq!(egrix(home.path(), &["fix", "--agent", "opencode", "--yes"]).status.code(), Some(0));
+    assert!(!fs::read_to_string(part.join("prt_1.json")).unwrap().contains(&token), "masked in the part file");
+}

@@ -21,7 +21,7 @@ src/
   cli.rs        só argumentos (clap derive), nenhum comportamento
   commands.rs   uma função por comando; sem lógica de scan própria
   scan.rs       transcripts entram, `Report` sai; não imprime nada
-  sources.rs    onde cada agente guarda o histórico (adicionar agente = uma entrada em `roots`)
+  sources.rs    onde cada agente guarda o histórico (adicionar agente = uma entrada em `roots`; opencode também mapeia sessão -> diretório)
   rules.rs      regras de segredo, matching e redação (puro sobre texto)
   guard.rs      resposta aos hooks dos agentes (`egrix guard`), puro sobre JSON
   guard_setup.rs  status e instalação da config de hook de cada agente (`--status`, `--install`)

@@ -14,10 +14,11 @@ pub enum Agent {
     Gemini,
     Copilot,
     Antigravity,
+    Opencode,
 }
 
 impl Agent {
-    pub const ALL: [Agent; 5] = [Agent::Claude, Agent::Codex, Agent::Gemini, Agent::Copilot, Agent::Antigravity];
+    pub const ALL: [Agent; 6] = [Agent::Claude, Agent::Codex, Agent::Gemini, Agent::Copilot, Agent::Antigravity, Agent::Opencode];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -26,6 +27,7 @@ impl Agent {
             Agent::Gemini => "gemini",
             Agent::Copilot => "copilot",
             Agent::Antigravity => "antigravity",
+            Agent::Opencode => "opencode",
         }
     }
 }
