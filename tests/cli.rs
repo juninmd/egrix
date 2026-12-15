@@ -268,3 +268,147 @@ fn verify_needs_a_target_and_sends_nothing_when_there_is_none() {
     assert_eq!(none.status.code(), Some(0));
     assert!(stdout(&none).contains("No open secret here has a check."), "{}", stdout(&none));
 }
+
+/// The id `egrix secrets --json` gives the one secret in `home()`.
+fn secret_id(home: &Path) -> String {
+    let json: serde_json::Value = serde_json::from_str(&stdout(&egrix(home, &["secrets", "--json"]))).unwrap();
+    json["secrets"][0]["id"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_saved_rejection_shows_as_confirmed_rotation_after_masking() {
+    let home = home();
+    let id = secret_id(home.path());
+    let state = home.path().join(".config/egrix/state.json");
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    let check = serde_json::json!({ "rotated": [id], "checks": { &id: { "live": false, "provider": "GitHub", "day": 20000 } } });
+    fs::write(&state, check.to_string()).unwrap();
+    assert_eq!(egrix(home.path(), &["fix", "--yes"]).status.code(), Some(0));
+
+    let text = stdout(&egrix(home.path(), &["secrets", "--show", &id[..8]]));
+    assert!(text.contains("invalid (GitHub"), "{text}");
+    assert!(text.contains("confirmed by the provider"), "{text}");
+    let json = stdout(&egrix(home.path(), &["secrets", "--json"]));
+    assert!(json.contains("\"live\": false") && !json.contains(&token()), "{json}");
+}
+
+#[test]
+fn a_saved_acceptance_is_listed_as_still_valid() {
+    let home = home();
+    let id = secret_id(home.path());
+    let state = home.path().join(".config/egrix/state.json");
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    fs::write(&state, serde_json::json!({ "checks": { &id: { "live": true, "provider": "GitHub", "day": 20000 } } }).to_string()).unwrap();
+    let text = stdout(&egrix(home.path(), &["scan"]));
+    assert!(text.contains("1 still valid"), "{text}");
+    assert!(text.contains("the provider still accepts first"), "{text}");
+}
+
+/// Every file under the backup folder, read as text.
+fn backups(home: &Path) -> Vec<String> {
+    let dir = home.join(".local/share/egrix/backup");
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+        for file in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+            out.push(fs::read_to_string(file.path()).unwrap());
+        }
+    }
+    out
+}
+
+#[test]
+fn backups_drop_other_masked_values_and_forget_deletes_resolved_ones() {
+    let home = home();
+    let aws = format!("AKIA{}", "IOSFODNN7EXAMPLE");
+    let file = home.path().join(".claude/projects/shop/s1.jsonl");
+    let mut text = transcript(home.path());
+    text.push_str(&format!("{{\"type\":\"user\",\"message\":{{\"content\":\"AWS_ACCESS_KEY_ID={aws}\"}}}}\n"));
+    fs::write(&file, text).unwrap();
+
+    let json: serde_json::Value = serde_json::from_str(&stdout(&egrix(home.path(), &["secrets", "--json"]))).unwrap();
+    let id =
+        |rule: &str| json["secrets"].as_array().unwrap().iter().find(|s| s["rule"] == rule).unwrap()["id"].as_str().unwrap().to_string();
+    let (gh, key) = (id("github-token"), id("aws-access-key-id"));
+
+    assert_eq!(egrix(home.path(), &["fix", "--id", &gh, "--yes"]).status.code(), Some(0));
+    assert!(backups(home.path()).iter().any(|b| b.contains(&aws)), "the first backup is a copy of the whole file");
+    assert_eq!(egrix(home.path(), &["fix", "--id", &key, "--yes"]).status.code(), Some(0));
+    let gh_backup: Vec<String> = backups(home.path()).into_iter().filter(|b| b.contains(&token())).collect();
+    assert_eq!(gh_backup.len(), 1);
+    assert!(!gh_backup[0].contains(&aws), "masking the AWS key also took it out of the other backup");
+
+    let refused = egrix(home.path(), &["fix", "--forget", "--id", &gh, "--yes"]);
+    assert_eq!(refused.status.code(), Some(2), "not rotated yet: the backup is the only undo");
+    egrix(home.path(), &["mark", &gh, "--rotated"]);
+    egrix(home.path(), &["mark", &key, "--rotated"]);
+    let summary = stdout(&egrix(home.path(), &["scan"]));
+    assert!(summary.contains("2 resolved secrets are still in egrix's backups"), "{summary}");
+
+    assert_eq!(egrix(home.path(), &["fix", "--forget", "--yes"]).status.code(), Some(0));
+    assert!(backups(home.path()).is_empty());
+    assert!(!stdout(&egrix(home.path(), &["scan"])).contains("backups"));
+    assert!(stdout(&egrix(home.path(), &["fix", "--undo", "--yes"])).contains("Nothing to restore"));
+    let shown = stdout(&egrix(home.path(), &["secrets"]));
+    assert!(shown.contains(&gh[..8]), "still listed as masked and rotated: {shown}");
+}
+
+#[test]
+fn guard_install_merges_into_claude_settings_and_status_reports_it() {
+    let home = tempfile::tempdir().unwrap();
+    let settings = home.path().join(".claude/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, r#"{"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"notify"}]}]}}"#).unwrap();
+
+    let before = stdout(&egrix(home.path(), &["guard", "--status"]));
+    assert!(before.contains("claude       off"), "{before}");
+    assert!(before.contains("copilot      not found"), "{before}");
+
+    let refused = egrix(home.path(), &["guard", "claude", "--install"]);
+    assert_eq!(refused.status.code(), Some(2), "no terminal and no --yes");
+    assert_eq!(egrix(home.path(), &["guard", "claude", "--install", "--yes"]).status.code(), Some(0));
+
+    let merged: serde_json::Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(merged["theme"], "dark");
+    assert_eq!(merged["hooks"]["Stop"][0]["hooks"][0]["command"], "notify");
+    assert!(merged["hooks"]["PostToolUse"].to_string().contains("egrix guard claude"));
+    assert!(home.path().join(".claude/settings.json.egrix-bak").exists());
+
+    let after = stdout(&egrix(home.path(), &["guard", "--status"]));
+    assert!(after.contains("claude       on"), "{after}");
+    assert!(stdout(&egrix(home.path(), &["guard", "claude", "--install", "--yes"])).contains("already on"));
+    assert_eq!(egrix(home.path(), &["guard"]).status.code(), Some(2), "answering a hook needs an agent");
+}
+
+#[test]
+fn reads_opencode_parts_and_attributes_them_through_the_session() {
+    let home = home();
+    let repo = home.path().join("work/infra");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::write(repo.join(".git/config"), "[remote \"origin\"]\n\turl = https://github.com/acme/infra.git\n").unwrap();
+    let storage = home.path().join(".local/share/opencode/storage");
+    let session = storage.join("session/prj_1");
+    let part = storage.join("part/msg_1");
+    fs::create_dir_all(&session).unwrap();
+    fs::create_dir_all(&part).unwrap();
+    let dir = repo.display().to_string().replace('\\', "/");
+    fs::write(session.join("ses_1.json"), format!("{{\n  \"id\": \"ses_1\",\n  \"directory\": \"{dir}\"\n}}\n")).unwrap();
+    let token = format!("ghp_{}", "Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6J7k8");
+    let body =
+        serde_json::json!({ "id": "prt_1", "sessionID": "ses_1", "messageID": "msg_1", "type": "text", "text": format!("use {token}") });
+    fs::write(part.join("prt_1.json"), serde_json::to_string_pretty(&body).unwrap()).unwrap();
+
+    let text = stdout(&egrix(home.path(), &["secrets", "--agent", "opencode"]));
+    assert!(text.contains("infra") && text.contains("github-token") && text.contains("opencode"), "{text}");
+    assert!(!text.contains(&token));
+    assert_eq!(egrix(home.path(), &["fix", "--agent", "opencode", "--yes"]).status.code(), Some(0));
+    assert!(!fs::read_to_string(part.join("prt_1.json")).unwrap().contains(&token), "masked in the part file");
+}
+
+#[test]
+fn transcripts_over_the_size_cap_are_counted_not_silently_dropped() {
+    let home = home();
+    let big = fs::File::create(home.path().join(".claude/projects/shop/huge.jsonl")).unwrap();
+    big.set_len(51 * 1024 * 1024).unwrap();
+    let text = stdout(&egrix(home.path(), &["scan"]));
+    assert!(text.contains("1 transcript over 50 MB not read"), "{text}");
+}

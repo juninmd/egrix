@@ -1,7 +1,7 @@
 //! What the user has decided about findings, persisted between runs. Holds
 //! fingerprints and redacted previews only: never a secret value.
 
-use crate::model::{Location, Severity};
+use crate::model::{Check, Location, Severity};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,6 +25,19 @@ pub struct State {
     /// Flagged hosts already seen.
     #[serde(default)]
     pub known_hosts: BTreeSet<String>,
+    /// The last clear answer from each credential's provider.
+    #[serde(default)]
+    pub checks: BTreeMap<String, Check>,
+}
+
+/// What a provider's answer changed about the rotation mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rotation {
+    Unchanged,
+    /// Rejected by the provider: now marked as rotated.
+    Confirmed,
+    /// Marked as rotated, yet the provider still accepts it: mark removed.
+    Disproved,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -34,6 +47,9 @@ pub struct Masked {
     pub preview: String,
     pub location: Location,
     pub edits: Vec<Edit>,
+    /// The backups were deleted (`egrix fix --forget`): there is no undo.
+    #[serde(default)]
+    pub forgotten: bool,
 }
 
 /// One transcript file that was rewritten, and the copy made before.
@@ -65,6 +81,26 @@ impl State {
         std::fs::rename(&tmp, path).with_context(|| format!("cannot replace {}", path.display()))?;
         private(path);
         Ok(())
+    }
+
+    /// Keep a provider's clear answer. A rejection is proof of rotation and
+    /// marks the secret rotated; an acceptance takes back a rotated mark,
+    /// since the same value still works.
+    pub fn record_check(&mut self, id: &str, check: Check) -> Rotation {
+        let live = check.live;
+        self.checks.insert(id.to_string(), check);
+        self.known.insert(id.to_string());
+        match (live, self.rotated.contains(id)) {
+            (false, false) => {
+                self.rotated.insert(id.to_string());
+                Rotation::Confirmed
+            }
+            (true, true) => {
+                self.rotated.remove(id);
+                Rotation::Disproved
+            }
+            _ => Rotation::Unchanged,
+        }
     }
 
     /// Flip membership of `id` in a set; returns the new state.
@@ -109,5 +145,25 @@ mod tests {
         state.known.insert("fedcba9876543210".into());
         state.save(&path).unwrap();
         assert_eq!(State::load(&path).unwrap().known.len(), 2);
+    }
+
+    #[test]
+    fn a_rejection_proves_rotation_and_an_acceptance_takes_it_back() {
+        let check = |live| Check { live, provider: "GitHub".into(), day: 20_000 };
+        let mut state = State::default();
+        assert_eq!(state.record_check("a", check(true)), Rotation::Unchanged);
+        assert!(!state.rotated.contains("a"));
+        assert_eq!(state.record_check("a", check(false)), Rotation::Confirmed);
+        assert!(state.rotated.contains("a"));
+        assert_eq!(state.record_check("a", check(false)), Rotation::Unchanged);
+        assert_eq!(state.record_check("a", check(true)), Rotation::Disproved);
+        assert!(!state.rotated.contains("a"));
+        assert!(state.checks["a"].live);
+    }
+
+    #[test]
+    fn old_state_files_without_checks_still_load() {
+        let state: State = serde_json::from_str(r#"{"known":["x"],"rotated":[]}"#).unwrap();
+        assert!(state.checks.is_empty());
     }
 }

@@ -4,11 +4,12 @@
 
 use crate::cli::{Filter, Group, HostsAction, Output, RulesAction};
 use crate::guard::{self, Hook};
-use crate::model::{Report, Secret};
+use crate::guard_setup::{self, Status};
+use crate::model::{Check, Report, Secret};
 use crate::report::{self, plural, Style};
 use crate::rules::RuleSet;
 use crate::scan::{self, Env, Options};
-use crate::state::State;
+use crate::state::{Rotation, State};
 use crate::{context, fix, hosts, time, verify};
 use anyhow::{bail, Context, Result};
 use std::io::{IsTerminal, Read, Write};
@@ -92,7 +93,7 @@ pub fn egress(filter: &Filter, output: &Output, show: Option<&str>, all: bool) -
 
 pub fn fix(filter: &Filter, id: Option<&str>, undo: bool, yes: bool) -> Result<ExitCode> {
     let (mut env, report) = load(filter)?;
-    let wanted = |s: &&Secret| !s.progress.ignored && s.progress.masked == undo;
+    let wanted = |s: &&Secret| !s.progress.ignored && s.progress.masked == undo && (!undo || fix::has_backup(&env.state, &s.id));
     let targets: Vec<&Secret> = match id {
         Some(id) => vec![find_secret(&report, id)?].into_iter().filter(wanted).collect(),
         None => report.secrets.iter().filter(wanted).collect(),
@@ -119,7 +120,8 @@ pub fn fix(filter: &Filter, id: Option<&str>, undo: bool, yes: bool) -> Result<E
     let mut done = 0;
     let mut failure = None;
     for s in targets {
-        let result = if undo { fix::unmask(&env.rules, &mut env.state, &s.id) } else { fix::mask(&env.paths, &mut env.state, s) };
+        let result =
+            if undo { fix::unmask(&env.rules, &mut env.state, &s.id) } else { fix::mask(&env.paths, &env.rules, &mut env.state, s) };
         match result {
             Ok(files) => done += usize::from(files > 0),
             Err(error) => {
@@ -133,6 +135,45 @@ pub fn fix(filter: &Filter, id: Option<&str>, undo: bool, yes: bool) -> Result<E
     if let Some(error) = failure {
         return Err(error).context("some files could not be changed; what did change is saved");
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `fix --forget`: delete the backups of resolved secrets, the last copies of
+/// their values that egrix itself made.
+pub fn forget(filter: &Filter, id: Option<&str>, yes: bool) -> Result<ExitCode> {
+    let (mut env, report) = load(filter)?;
+    let kept = |s: &&Secret| s.progress.masked && fix::has_backup(&env.state, &s.id);
+    let targets: Vec<&Secret> = match id {
+        Some(id) => {
+            let s = find_secret(&report, id)?;
+            if !s.progress.masked {
+                bail!("{} is not masked, so there is no backup; run `egrix fix --id {id}` first", s.rule);
+            }
+            if !s.progress.rotated {
+                bail!("{} is not rotated yet; its backup is the only way to undo the mask. Rotate it first", s.rule);
+            }
+            vec![s].into_iter().filter(kept).collect()
+        }
+        None => report.secrets.iter().filter(|s| s.progress.rotated).filter(kept).collect(),
+    };
+    if targets.is_empty() {
+        println!("No backup of a resolved secret to delete.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!("Delete the backups of {}:", plural(targets.len(), "resolved secret"));
+    for s in &targets {
+        println!("  {} {}  {}  {}", &s.id[..8], s.rule, s.preview, s.location.repo_name());
+    }
+    println!("They hold the original values. Without them, `egrix fix --undo` cannot put these back.");
+    if !yes && !confirm("Proceed?")? {
+        println!("Nothing changed.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let ids: Vec<String> = targets.iter().map(|s| s.id.clone()).collect();
+    let result = fix::forget(&mut env.state, &ids);
+    env.save_state()?;
+    let files = result.context("some backups could not be deleted; the others are gone")?;
+    println!("Deleted {} of {}.", plural(files, "backup file"), plural(ids.len(), "secret"));
     Ok(ExitCode::SUCCESS)
 }
 
@@ -162,7 +203,7 @@ pub fn mark(id: &str, rotated: bool, ignored: bool, clear: bool) -> Result<ExitC
 }
 
 pub fn verify(id: Option<&str>, all: bool, filter: &Filter) -> Result<ExitCode> {
-    let (_, report) = load(filter)?;
+    let (mut env, report) = load(filter)?;
     let checkable = |s: &&Secret| s.value.as_deref().is_some_and(|v| verify::provider(&s.rule, v).is_some());
     let (targets, skipped): (Vec<&Secret>, usize) = match id {
         Some(id) => (vec![find_secret(&report, id)?], 0),
@@ -187,11 +228,35 @@ pub fn verify(id: Option<&str>, all: bool, filter: &Filter) -> Result<ExitCode> 
         valid += usize::from(outcome == verify::Outcome::Valid);
         let provider = s.value.as_deref().and_then(|v| verify::provider(&s.rule, v));
         println!("  {} {:<26} {:<14} {}", &s.id[..8], s.rule, outcome.label(), outcome.describe(provider));
+        if let Some(note) = record(&mut env.state, s, &outcome, provider, report.today) {
+            println!("  {:<8} {note}", "");
+        }
     }
+    env.save_state()?;
     if all {
         println!("{} checked, {valid} still valid{rest}.", plural(targets.len(), "secret"));
     }
     Ok(ExitCode::from(u8::from(valid > 0)))
+}
+
+/// Keep a clear answer from the provider and say what it changed about the
+/// rotation mark. Unclear answers are not kept: they prove nothing.
+pub fn record(state: &mut State, s: &Secret, outcome: &verify::Outcome, provider: Option<&str>, today: time::Day) -> Option<String> {
+    let live = match outcome {
+        verify::Outcome::Valid => true,
+        verify::Outcome::Invalid => false,
+        _ => return None,
+    };
+    let provider = provider.unwrap_or("the provider").to_string();
+    let check = Check { live, provider: provider.clone(), day: today };
+    match state.record_check(&s.id, check) {
+        Rotation::Confirmed => Some(format!(
+            "{provider} rejects it: marked as rotated.{}",
+            if s.progress.masked { "" } else { " Run `egrix fix` to mask the history." }
+        )),
+        Rotation::Disproved => Some(format!("{provider} still accepts it: the rotated mark is removed. Rotate it at the provider.")),
+        Rotation::Unchanged => None,
+    }
 }
 
 pub fn hosts(action: &HostsAction) -> Result<ExitCode> {
@@ -299,11 +364,36 @@ fn confirm(question: &str) -> Result<bool> {
     Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
 }
 
-pub fn guard(agent: Hook, print_config: bool) -> Result<ExitCode> {
-    if print_config {
-        print!("{}", guard_config(agent));
-        return Ok(ExitCode::SUCCESS);
+/// What `egrix guard` was asked to do besides answering a hook.
+pub enum GuardAction {
+    Answer,
+    PrintConfig,
+    Install,
+    Status,
+}
+
+impl GuardAction {
+    pub fn from_flags(print_config: bool, install: bool, status: bool) -> Self {
+        match (print_config, install, status) {
+            (true, _, _) => Self::PrintConfig,
+            (_, true, _) => Self::Install,
+            (_, _, true) => Self::Status,
+            _ => Self::Answer,
+        }
     }
+}
+
+pub fn guard(agent: Option<Hook>, action: GuardAction, yes: bool) -> Result<ExitCode> {
+    let agent = match (action, agent) {
+        (GuardAction::Status, agent) => return guard_status(agent),
+        (GuardAction::PrintConfig, Some(agent)) => {
+            print!("{}", guard_setup::template(agent));
+            return Ok(ExitCode::SUCCESS);
+        }
+        (GuardAction::Install, Some(agent)) => return guard_install(agent, yes),
+        (_, Some(agent)) => agent,
+        (_, None) => bail!("name the agent: claude, copilot, opencode or antigravity"),
+    };
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input).context("cannot read the hook event from stdin")?;
     let event: serde_json::Value = serde_json::from_str(&input).context("the hook event on stdin is not JSON")?;
@@ -320,11 +410,47 @@ pub fn guard(agent: Hook, print_config: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn guard_config(agent: Hook) -> &'static str {
-    match agent {
-        Hook::Claude => include_str!("../assets/guard/claude-settings.json"),
-        Hook::Copilot => include_str!("../assets/guard/copilot-hooks.json"),
-        Hook::Opencode => include_str!("../assets/guard/opencode-plugin.js"),
-        Hook::Antigravity => include_str!("../assets/guard/antigravity-hooks.json"),
+fn guard_status(only: Option<Hook>) -> Result<ExitCode> {
+    let paths = crate::paths::Paths::from_env()?;
+    for agent in guard_setup::ALL.into_iter().filter(|a| only.is_none_or(|o| o == *a)) {
+        let name = guard_setup::name(agent);
+        let (status, file) = guard_setup::status(agent, &paths);
+        let what = match &status {
+            Status::On => format!("prompts, tool calls and tool output ({})", paths.tilde(&file)),
+            Status::Partial(missing) => {
+                format!("missing {} in {}: `egrix guard {name} --install` adds it", missing.join(", "), paths.tilde(&file))
+            }
+            Status::Off => format!("`egrix guard {name} --install` turns it on"),
+            Status::NoAgent => "agent not found on this machine".to_string(),
+            Status::Unreadable(why) => format!("{} is not valid JSON: {why}", paths.tilde(&file)),
+        };
+        println!("  {name:<12} {:<11} {what}", status.label());
     }
+    println!("Only user-wide files are read; a repository's own hook config is not counted.");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn guard_install(agent: Hook, yes: bool) -> Result<ExitCode> {
+    let paths = crate::paths::Paths::from_env()?;
+    let name = guard_setup::name(agent);
+    let change = guard_setup::plan(agent, &paths)?;
+    let file = paths.tilde(&change.file);
+    if change.is_noop() {
+        println!("The guard is already on for {name} ({file}).");
+        return Ok(ExitCode::SUCCESS);
+    }
+    match &change.old {
+        Some(_) => {
+            println!("Add egrix's hooks for {name} to {file}. Everything else in it stays; the current file is kept as {file}.egrix-bak.")
+        }
+        None => println!("Create {file} with egrix's hooks for {name}."),
+    }
+    println!("The agent then runs `egrix guard {name}` on each prompt, tool call and tool output. Restart it to load the change.");
+    if !yes && !confirm("Proceed?")? {
+        println!("Nothing changed.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    guard_setup::apply(&change)?;
+    println!("Guard on for {name}. Check with `egrix guard --status`.");
+    Ok(ExitCode::SUCCESS)
 }

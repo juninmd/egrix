@@ -61,8 +61,11 @@ pub enum Command {
         #[arg(long, value_name = "ID")]
         id: Option<String>,
         /// Put masked secrets back instead
-        #[arg(long)]
+        #[arg(long, conflicts_with = "forget")]
         undo: bool,
+        /// Delete the backups of resolved secrets (rotated and masked); undo is then impossible
+        #[arg(long)]
+        forget: bool,
         /// Do not ask for confirmation
         #[arg(long, short)]
         yes: bool,
@@ -118,11 +121,20 @@ pub enum Command {
     )]
     Guard {
         /// The agent whose hook is calling
-        #[arg(value_enum)]
-        agent: Hook,
+        #[arg(value_enum, required_unless_present = "status")]
+        agent: Option<Hook>,
         /// Print the hook configuration (or plugin) to install for this agent, and exit
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["install", "status"])]
         print_config: bool,
+        /// Merge that configuration into the agent's own user-wide config file, keeping a backup
+        #[arg(long, conflicts_with = "status")]
+        install: bool,
+        /// Say for which agents the guard is on (all of them, or the one named)
+        #[arg(long)]
+        status: bool,
+        /// Do not ask before installing
+        #[arg(long, short, requires = "install")]
+        yes: bool,
     },
     /// Check for a newer egrix, or install it
     Update {

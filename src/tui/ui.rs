@@ -3,8 +3,8 @@
 use super::app::{App, Modal, Tab, View, PERIODS};
 use crate::model::{Host, Secret, Severity, Verdict};
 use crate::report::{plural, repo_label};
-use crate::time;
 use crate::verify::Outcome;
+use crate::{fix, guard_setup, time};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -177,6 +177,7 @@ fn draw_summary(frame: &mut Frame, app: &App, area: Rect) {
     let secrets: Vec<&Secret> = app.secrets_in_period().collect();
     let live = |f: fn(&&&Secret) -> bool| secrets.iter().filter(|s| !s.progress.ignored).filter(f).count();
     let (unrotated, unmasked) = (live(|s| !s.progress.rotated), live(|s| !s.progress.masked));
+    let valid = live(|s| s.is_open() && s.is_live());
     let count = |v: Verdict| app.hosts_in_period().filter(|h| h.verdict == v).count();
     let agents: Vec<&str> = r.agents.iter().map(|a| a.name()).collect();
     let stat = |label: &str, value: String, color: Color| Line::from(vec![dim(cell(label, 30)), colored(value, color)]);
@@ -185,11 +186,30 @@ fn draw_summary(frame: &mut Frame, app: &App, area: Rect) {
     let mut lines = vec![
         heading(format!("Last scan · {} · period: {}", time::format(r.today), PERIODS[app.period].1)),
         stat("files read", r.scanned_files.to_string(), Color::Reset),
+        stat("files over 50 MB, not read", r.skipped_files.to_string(), level(r.skipped_files, WARN)),
         stat("agents", if agents.is_empty() { "none found".into() } else { agents.join(" ") }, Color::Reset),
         stat("open secrets", app.open_secrets().count().to_string(), level(app.open_secrets().count(), BAD)),
         stat("credential not rotated", unrotated.to_string(), level(unrotated, BAD)),
+        stat("still valid at the provider", valid.to_string(), level(valid, BAD)),
         stat("history not masked", unmasked.to_string(), level(unmasked, WARN)),
+        stat("backups of resolved secrets", r.resolved_backups.to_string(), level(r.resolved_backups, WARN)),
         stat("ignored (false positives)", secrets.iter().filter(|s| s.progress.ignored).count().to_string(), Color::Reset),
+        Line::from({
+            let mut spans = vec![dim(cell("guard (egrix guard --status)", 30))];
+            if app.guard.is_empty() {
+                spans.push(dim("no agent config found"));
+            }
+            for (i, (name, status)) in app.guard.iter().enumerate() {
+                let color = match status {
+                    guard_setup::Status::On => GOOD,
+                    guard_setup::Status::Partial(_) => WARN,
+                    _ => BAD,
+                };
+                spans.push(plain(format!("{}{name} ", if i > 0 { " " } else { "" })));
+                spans.push(colored(status.label(), color));
+            }
+            spans
+        }),
         stat("flagged hosts", count(Verdict::Flagged).to_string(), level(count(Verdict::Flagged), BAD)),
         stat("unknown hosts", count(Verdict::Unknown).to_string(), level(count(Verdict::Unknown), WARN)),
         Line::default(),
@@ -335,10 +355,21 @@ fn draw_secrets(frame: &mut Frame, app: &App, area: Rect) {
                 colored(key.to_string(), ACCENT),
             ])
         };
-        lines.push(step(s.progress.rotated, "1. Rotate the credential at the provider", "t"));
+        if s.rotation_confirmed() {
+            let by = s.check.as_ref().map_or_else(String::new, |c| format!(" by {}", c.provider));
+            lines.push(Line::from(vec![colored(format!("[x] 1. Rotated: confirmed{by} "), GOOD), colored("t", ACCENT)]));
+        } else {
+            lines.push(step(s.progress.rotated, "1. Rotate the credential at the provider", "t"));
+        }
         lines.push(step(s.progress.masked, "2. Mask it in the history", if s.progress.masked { "u undoes" } else { "m" }));
         lines.push(Line::default());
         lines.push(Line::from(match (s.progress.rotated, s.progress.masked) {
+            (true, true) if fix::has_backup(&app.env.state, &s.id) => vec![
+                colored("Resolved. ", GOOD),
+                dim("egrix's backup still holds the value: "),
+                colored("egrix fix --forget", ACCENT),
+                dim(" deletes it."),
+            ],
             (true, true) => vec![colored("Resolved.", GOOD)],
             (false, true) => vec![colored("Masked, but the credential is still valid until you rotate it.", WARN)],
             _ => vec![colored("enter", ACCENT), dim(" shows the transcript. "), colored("i", ACCENT), dim(" marks a false positive.")],
@@ -362,6 +393,15 @@ fn validity(app: &App, s: &Secret) -> Vec<Span<'static>> {
                 Outcome::Unsupported => DIM,
             };
             vec![bold(outcome.label(), color), dim(format!("  {}", outcome.describe(provider)))]
+        }
+        // An answer from an earlier session, kept in the state.
+        (None, _) if s.check.is_some() => {
+            let c = s.check.as_ref().expect("checked above");
+            let again = if provider.is_some() { "  v asks again" } else { "" };
+            vec![
+                bold(c.label(), if c.live { BAD } else { GOOD }),
+                dim(format!("  {} said so {}{again}", c.provider, time::ago(c.day, app.report.today))),
+            ]
         }
         (None, Some(p)) => vec![dim("not checked  "), colored("v", ACCENT), dim(format!(" asks {p}"))],
         (None, None) if s.value.is_none() => vec![dim("masked: nothing left to check")],

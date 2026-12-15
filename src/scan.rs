@@ -1,6 +1,7 @@
 //! The scan: read every transcript once, collect secrets and hosts, attach
 //! what the user already decided. Produces a [`Report`]; prints nothing.
 
+use crate::fix;
 use crate::git::RepoResolver;
 use crate::hosts::{self, HostLists};
 use crate::model::{Agent, Host, Location, Progress, Repo, Report, Secret, Verdict};
@@ -61,7 +62,7 @@ pub fn scan(env: &Env, opts: &Options) -> Report {
 /// a caller with a screen can show that work is happening.
 pub fn scan_with(env: &Env, opts: &Options, progress: &mut dyn FnMut(usize, usize)) -> Report {
     let today = time::today();
-    let transcripts = sources::discover(&env.paths.home, opts.agent);
+    let (transcripts, too_large) = sources::discover(&env.paths.home, opts.agent);
     let mut agents: Vec<Agent> = transcripts.iter().map(|t| t.agent).collect();
     agents.dedup();
 
@@ -73,6 +74,7 @@ pub fn scan_with(env: &Env, opts: &Options, progress: &mut dyn FnMut(usize, usiz
         secrets: Vec::new(),
         secret_index: HashMap::new(),
         hosts: HashMap::new(),
+        opencode_sessions: None,
     };
     for (done, transcript) in transcripts.iter().enumerate() {
         progress(done, transcripts.len());
@@ -80,7 +82,9 @@ pub fn scan_with(env: &Env, opts: &Options, progress: &mut dyn FnMut(usize, usiz
     }
     progress(transcripts.len(), transcripts.len());
     let (secrets, hosts) = collector.finish(today);
-    Report { scanned_files: transcripts.len(), agents, today, secrets, hosts }
+    let state = &env.state;
+    let resolved_backups = state.masked.keys().filter(|id| state.rotated.contains(*id) && fix::has_backup(state, id)).count();
+    Report { scanned_files: transcripts.len(), skipped_files: too_large, agents, today, secrets, hosts, resolved_backups }
 }
 
 struct Collector<'a> {
@@ -91,6 +95,8 @@ struct Collector<'a> {
     secrets: Vec<Secret>,
     secret_index: HashMap<String, usize>,
     hosts: HashMap<String, (usize, Vec<Location>)>,
+    /// Built on the first opencode file, then reused.
+    opencode_sessions: Option<HashMap<String, String>>,
 }
 
 /// Session facts that transcripts state once and that hold for the lines after.
@@ -106,6 +112,9 @@ impl Collector<'_> {
         let content = String::from_utf8_lossy(&bytes);
         let modified = std::fs::metadata(&transcript.path).and_then(|m| m.modified()).map(time::day_of).unwrap_or_else(|_| time::today());
         let mut cursor = Cursor { repo: None, branch: None, day: modified };
+        if transcript.agent == Agent::Opencode {
+            cursor.repo = self.opencode_repo(&content);
+        }
 
         for (index, line) in content.lines().enumerate() {
             self.advance(&mut cursor, line);
@@ -142,6 +151,7 @@ impl Collector<'_> {
                             occurrences: 1,
                             new: false,
                             progress: Progress::default(),
+                            check: None,
                         });
                     }
                 }
@@ -156,6 +166,14 @@ impl Collector<'_> {
                 }
             }
         }
+    }
+
+    /// The repository of an opencode part file, through its session.
+    fn opencode_repo(&mut self, content: &str) -> Option<Repo> {
+        let session = serde_json::from_str::<serde_json::Value>(content).ok()?.get("sessionID")?.as_str()?.to_string();
+        let sessions = self.opencode_sessions.get_or_insert_with(|| sources::opencode_sessions(&self.env.paths.home));
+        let dir = sessions.get(&session)?.clone();
+        Some(self.repos.resolve(&dir))
     }
 
     /// Pick up `cwd`, `gitBranch` and `timestamp` when a line carries them.
@@ -192,6 +210,7 @@ impl Collector<'_> {
         for s in &mut self.secrets {
             s.new = !state.known.contains(&s.id);
             s.progress = Progress { rotated: state.rotated.contains(&s.id), masked: false, ignored: state.ignored.contains(&s.id) };
+            s.check = state.checks.get(&s.id).cloned();
         }
         // Masked secrets are gone from the transcripts; list them from state so
         // the user still sees what is waiting for a rotation.
@@ -212,11 +231,15 @@ impl Collector<'_> {
                 occurrences: 0,
                 new: false,
                 progress: Progress { rotated: state.rotated.contains(id), masked: true, ignored: state.ignored.contains(id) },
+                check: state.checks.get(id).cloned(),
             });
         }
+        // Credentials the provider still accepts come first: they are the
+        // ones that can be used right now.
         self.secrets.sort_by(|a, b| {
-            (a.progress.ignored, a.severity, a.location.repo_name(), &a.rule).cmp(&(
+            (a.progress.ignored, !a.is_live(), a.severity, a.location.repo_name(), &a.rule).cmp(&(
                 b.progress.ignored,
+                !b.is_live(),
                 b.severity,
                 b.location.repo_name(),
                 &b.rule,

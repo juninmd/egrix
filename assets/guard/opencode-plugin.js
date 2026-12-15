@@ -1,5 +1,6 @@
-// egrix guard for opencode: redacts credentials from what you send and from
-// what the model sees, and refuses tool calls that read credential files.
+// egrix guard for opencode: redacts credentials from what you send, from what
+// the model sees and from tool output, and refuses tool calls that read
+// credential files.
 //
 // Install: save as ~/.config/opencode/plugins/egrix-guard.js (every project)
 // or .opencode/plugins/egrix-guard.js (one project). Needs `egrix` on PATH,
@@ -31,16 +32,19 @@ function redact(parts) {
   return out.message || null
 }
 
+async function warn(client, message) {
+  try {
+    await client.tui.showToast({ body: { message, variant: "warning" } })
+  } catch {
+    console.warn(message)
+  }
+}
+
 export const EgrixGuard = async ({ client }) => ({
   // A new user message: redact it before it is stored and sent.
   "chat.message": async (_input, output) => {
     const message = redact(output.parts)
-    if (!message) return
-    try {
-      await client.tui.showToast({ body: { message, variant: "warning" } })
-    } catch {
-      console.warn(message)
-    }
+    if (message) await warn(client, message)
   },
   // Every model call: redact the history that goes out, including older messages.
   "experimental.chat.messages.transform": async (_input, output) => {
@@ -50,5 +54,13 @@ export const EgrixGuard = async ({ client }) => ({
   "tool.execute.before": async (input, output) => {
     const out = ask({ event: "tool", tool: input.tool, args: output.args })
     if (out.deny) throw new Error(out.deny)
+  },
+  // Every tool result: redact a credential the tool printed before the model reads it.
+  "tool.execute.after": async (input, output) => {
+    if (typeof output.output !== "string" || output.output.length === 0) return
+    const out = ask({ event: "redact", tool: input.tool, texts: [output.output] })
+    if (!out.message) return
+    output.output = out.texts[0]
+    await warn(client, out.message)
   },
 })

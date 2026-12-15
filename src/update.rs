@@ -26,6 +26,9 @@ pub struct Cache {
     auto_install: bool,
     #[serde(default)]
     just_updated: bool,
+    /// Why the last automatic install failed, shown once on the next start.
+    #[serde(default)]
+    last_error: String,
 }
 
 fn enabled() -> bool {
@@ -34,7 +37,7 @@ fn enabled() -> bool {
 
 impl Default for Cache {
     fn default() -> Self {
-        Self { last_checked: 0, latest: String::new(), auto_install: true, just_updated: false }
+        Self { last_checked: 0, latest: String::new(), auto_install: true, just_updated: false, last_error: String::new() }
     }
 }
 
@@ -269,12 +272,28 @@ fn replace(temp: &Path, target: &Path) -> Result<()> {
     {
         // A running .exe cannot be overwritten, but it can be renamed away.
         let old = target.with_file_name(format!("egrix.exe.old.{}", std::process::id()));
-        std::fs::rename(target, &old).with_context(|| format!("cannot move {} aside", target.display()))?;
-        if let Err(e) = std::fs::rename(temp, target) {
-            let _ = std::fs::rename(&old, target);
-            return Err(e).context("cannot install the new binary");
-        }
+        swap(temp, target, &old, |from, to| std::fs::rename(from, to))?;
         let _ = std::fs::remove_file(&old);
+    }
+    Ok(())
+}
+
+/// Move `target` aside to `old`, then `temp` into its place. When the second
+/// move fails the original goes back; when that fails too, the error says
+/// where the working binary was left, so it can be renamed back by hand.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn swap(temp: &Path, target: &Path, old: &Path, rename: impl Fn(&Path, &Path) -> std::io::Result<()>) -> Result<()> {
+    rename(target, old).with_context(|| format!("cannot move {} aside", target.display()))?;
+    if let Err(e) = rename(temp, target) {
+        if let Err(restore) = rename(old, target) {
+            bail!(
+                "cannot install the new binary ({e}), and cannot put the old one back ({restore}). \
+                 egrix is now at {}: rename it to {} to restore it",
+                old.display(),
+                target.display()
+            );
+        }
+        return Err(e).context("cannot install the new binary; the old one was put back");
     }
     Ok(())
 }
@@ -314,6 +333,11 @@ pub fn on_startup(paths: &Paths) {
         return;
     }
     let mut cache = load_cache(paths);
+    if !cache.last_error.is_empty() {
+        eprintln!("warning: the automatic update to {} failed: {}. Run `egrix update` to retry.", cache.latest, cache.last_error);
+        cache.last_error.clear();
+        let _ = save_cache(paths, &cache);
+    }
     if cache.just_updated {
         cache.just_updated = false;
         let _ = save_cache(paths, &cache);
@@ -392,9 +416,13 @@ fn background(paths: &Paths) -> Result<()> {
     // A debug build is someone's working copy: never overwrite it silently.
     if latest > parse_version(current_version()).unwrap_or_default() && install_enabled(&cache) && !cfg!(debug_assertions) {
         let target = std::env::current_exe()?;
-        if install(&release, &target).is_ok() {
-            cache.just_updated = true;
-            clean_stale_files(target.parent().unwrap_or(Path::new(".")));
+        match install(&release, &target) {
+            Ok(()) => {
+                cache.just_updated = true;
+                cache.last_error.clear();
+                clean_stale_files(target.parent().unwrap_or(Path::new(".")));
+            }
+            Err(e) => cache.last_error = format!("{e:#}"),
         }
     }
     save_cache(paths, &cache)
@@ -438,6 +466,41 @@ pub fn run(paths: &Paths, opts: Options, check_background: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_swap_puts_the_old_binary_back_or_says_where_it_is() {
+        use std::cell::Cell;
+        let (temp, target, old) = (Path::new("new.tmp"), Path::new("egrix.exe"), Path::new("egrix.exe.old.1"));
+        let calls = Cell::new(0);
+        // The second rename (new binary into place) fails; the restore works.
+        let err = swap(temp, target, old, |_, _| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                Err(std::io::Error::other("locked"))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+        assert_eq!(calls.get(), 3);
+        assert!(format!("{err:#}").contains("put back"), "{err:#}");
+
+        // The restore fails too: the message names the file to rename back.
+        let calls = Cell::new(0);
+        let err = swap(temp, target, old, |_, _| {
+            calls.set(calls.get() + 1);
+            if calls.get() >= 2 {
+                Err(std::io::Error::other("locked"))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("egrix.exe.old.1") && text.contains("rename it"), "{text}");
+
+        assert!(swap(temp, target, old, |_, _| Ok(())).is_ok());
+    }
 
     #[test]
     fn versions_compare_by_number_not_text() {

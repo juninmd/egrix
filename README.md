@@ -111,6 +111,13 @@ and Airtable. Anything else is reported as not checkable (`--all` counts those).
 A generic `sk-` key goes to OpenAI only when its shape is one OpenAI issues. `verify` exits `1`
 when at least one credential is still valid.
 
+egrix keeps each clear answer (`valid` or `invalid`, the provider and the
+day, never the value) in `state.json`, so the dashboard and `egrix secrets`
+still show it after masking and in later sessions, with credentials that still
+work listed first. A rejection is proof of rotation: the secret is marked as
+rotated for you. An acceptance takes back a rotated mark, since the same value
+still works. So the safest order is verify, rotate, verify again, then mask.
+
 ## The dashboard
 
 Run `egrix` in a terminal. Three screens, one key each. The first frame shows
@@ -141,7 +148,7 @@ it will touch before doing anything.
 
 ## How it looks
 
-Captured from v0.2.4 against a synthetic `HOME` with fake credentials; see
+Captured from a build after v0.4.1 (provider answers, guard status and backup counts on the Summary) against a synthetic `HOME` with fake credentials; see
 [`docs/screenshots`](docs/screenshots) for the fixture and the script that
 regenerates them.
 
@@ -206,6 +213,19 @@ stopped on the way in instead of found later:
   `.env.example`, SSH and PGP keys, `*.pem`/`*.key`, `~/.aws/credentials`,
   `~/.docker/config.json`, `~/.kube/config`, `.npmrc`, `.netrc`, …) is denied,
   whether it is a file read or a shell command such as `cat .env`.
+- a **tool's output** that holds a credential, such as a command that printed
+  a token, is redacted before the model reads it, and you are told to rotate it.
+
+```sh
+egrix guard --status                    # which agents have it on
+egrix guard claude --install            # merge it into ~/.claude/settings.json, keeping a backup
+```
+
+`--install` adds egrix's hooks to the agent's user-wide file and keeps
+everything else (the old file stays as `<name>.egrix-bak`); it asks first,
+and refuses without a terminal unless you pass `--yes`. The dashboard's
+Summary shows the same status. To set it up by hand, or per repository, print
+the configuration instead:
 
 ```sh
 egrix guard claude --print-config       # hooks + Read deny rules for settings.json
@@ -214,12 +234,12 @@ egrix guard antigravity --print-config  # ~/.gemini/config/hooks.json or .agents
 egrix guard opencode --print-config > ~/.config/opencode/plugins/egrix-guard.js
 ```
 
-| Agent | Prompt with a secret | Tool reading a secrets file |
-| --- | --- | --- |
-| Claude Code | blocked (`UserPromptSubmit`) | denied (`PreToolUse` + `Read` deny rules) |
-| GitHub Copilot CLI | redacted (`userPromptTransformed`) | denied (`preToolUse`) |
-| opencode | redacted (`chat.message` plugin hook) | denied (`tool.execute.before`) |
-| Antigravity (`agy`) | model call stopped (`PreInvocation`) | denied (`PreToolUse`) |
+| Agent | Prompt with a secret | Tool reading a secrets file | Secret in tool output |
+| --- | --- | --- | --- |
+| Claude Code | blocked (`UserPromptSubmit`) | denied (`PreToolUse` + `Read` deny rules) | redacted (`PostToolUse`) |
+| GitHub Copilot CLI | redacted (`userPromptTransformed`) | denied (`preToolUse`) | redacted (`postToolUse`) |
+| opencode | redacted (`chat.message` plugin hook) | denied (`tool.execute.before`) | redacted (`tool.execute.after`) |
+| Antigravity (`agy`) | model call stopped (`PreInvocation`) | denied (`PreToolUse`) | redacted (`PostToolUse`) |
 
 Your own rules in `~/.config/egrix/rules/` apply here too. A hook never
 touches the network or writes a file. See [docs/guard.md](https://github.com/juninmd/egrix/blob/main/docs/guard.md) for
@@ -234,13 +254,16 @@ setup per agent and what each one can and cannot stop.
 | Gemini CLI | `~/.gemini/tmp`, `~/.gemini/history` |
 | GitHub Copilot CLI | `~/.copilot/session-state`, `~/.copilot/logs` |
 | Antigravity | `~/.gemini/antigravity` |
+| opencode | `~/.local/share/opencode/storage` (JSON storage) |
 
 Each finding is attributed to a repository through the working directory the
 transcript recorded. The remote comes from reading `.git/config`: no `git`
 process is started and nothing is fetched.
 
-Not covered yet: Copilot Chat in VS Code, which stores history in a database
-rather than text files.
+Not covered yet: Copilot Chat in VS Code and newer opencode versions, which
+store history in a database rather than text files. For opencode, egrix reads
+the JSON storage of the versions that wrote it, and finds each part's
+repository through its session file.
 
 ## How masking works
 
@@ -251,7 +274,13 @@ private copy of the original file under `~/.local/share/egrix/backup`.
 - It asks before writing. Without a terminal it refuses, unless you pass `--yes`.
 - Private keys are masked through the `END` line, not just the header.
 - Close your agents first: one that is running may rewrite its transcript.
-- The backup holds the original values. Delete it once the credential is rotated.
+- The backup holds the original values. Masking a secret also takes its value
+  out of the backups kept for other secrets, so each backup holds only the one
+  it is for.
+- Once a secret is resolved (rotated and masked), delete its backup with
+  `egrix fix --forget` (or `--forget --id <id>`). The summary and dashboard
+  count the resolved secrets whose backup is still on disk. After `--forget`,
+  undo is no longer possible.
 
 ## Hosts
 
@@ -305,7 +334,7 @@ repository being scanned, so a cloned project cannot switch detection off.
 | --- | --- |
 | `~/.config/egrix/hosts.toml` | your allow and deny lists |
 | `~/.config/egrix/rules/*.toml` | your rules |
-| `~/.config/egrix/state.json` | baseline, and what you rotated, masked or ignored |
+| `~/.config/egrix/state.json` | baseline, what you rotated, masked or ignored, and the providers' last answers |
 | `~/.local/share/egrix/backup/` | originals of masked files |
 
 `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are honored. State stores fingerprints
@@ -344,7 +373,7 @@ dashboard included, renders that same report.
 - It only sees what an agent wrote to disk. `egrix guard` catches a
   credential before that, but only in agents that have hooks and only in the
   shapes the rules know.
-- Transcripts larger than 50 MB are skipped.
+- Transcripts larger than 50 MB are skipped; the summary and dashboard say how many.
 
 ## Development
 

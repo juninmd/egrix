@@ -22,6 +22,7 @@ pub fn headline(r: &Report, scope: Scope, st: Style) -> String {
     let new = open.iter().filter(|s| s.new).count();
     let flagged = r.flagged_hosts().count();
     let unknown = r.hosts.iter().filter(|h| h.verdict == Verdict::Unknown).count();
+    let live = open.iter().filter(|s| s.is_live()).count();
     let secrets = format!("{} open in {}", plural(open.len(), "secret"), plural(repos, "repo"));
     let mut parts = Vec::new();
     if scope != Scope::Hosts {
@@ -30,6 +31,9 @@ pub fn headline(r: &Report, scope: Scope, st: Style) -> String {
             if open.is_empty() { st.good(&secrets) } else { st.bad(&secrets) },
             if new > 0 { format!(" ({new} new)") } else { String::new() }
         ));
+        if live > 0 {
+            parts.push(st.bad(&format!("{live} still valid")));
+        }
     }
     if scope != Scope::Secrets {
         parts.push(if flagged == 0 { st.good("0 flagged hosts") } else { st.bad(&plural(flagged, "flagged host")) });
@@ -47,6 +51,13 @@ pub fn headline(r: &Report, scope: Scope, st: Style) -> String {
             if agents.is_empty() { "no agents".into() } else { agents.join(", ") }
         ))
     );
+    if r.skipped_files > 0 {
+        let _ = writeln!(
+            out,
+            "{}",
+            st.warn(&format!("{} over 50 MB not read: secrets in them are not listed", plural(r.skipped_files, "transcript")))
+        );
+    }
     out
 }
 
@@ -72,7 +83,11 @@ pub fn secrets(r: &Report, group: Group, reveal: bool, st: Style) -> String {
     if !all.is_empty() {
         out.push('\n');
         out.push_str(&secret_rows(&all, group, r, st, reveal));
-        let _ = writeln!(out, "\n{}", st.dim("t = credential rotated, m = masked in history. Details: egrix secrets --show <id>"));
+        let _ = writeln!(
+            out,
+            "\n{}",
+            st.dim("! = provider still accepts it, t = credential rotated, m = masked in history. Details: egrix secrets --show <id>")
+        );
     }
     out.push_str(&next_step(r, st));
     out
@@ -128,7 +143,12 @@ fn secret_rows(secrets: &[&Secret], group: Group, r: &Report, st: Style, reveal:
                 (Some(v), true) => v.clone(),
                 _ => s.preview.clone(),
             };
-            let marks = format!("{}{}", if s.progress.rotated { "t" } else { "-" }, if s.progress.masked { "m" } else { "-" });
+            let marks = format!(
+                "{}{}{}",
+                if s.is_live() { "!" } else { " " },
+                if s.progress.rotated { "t" } else { "-" },
+                if s.progress.masked { "m" } else { "-" }
+            );
             let _ = writeln!(
                 out,
                 "  {sev} {} {:<rule_w$}  {}  {}",
@@ -169,15 +189,38 @@ fn host_rows(hosts: &[&Host], r: &Report, st: Style) -> String {
 }
 
 fn next_step(r: &Report, st: Style) -> String {
+    let backups = if r.resolved_backups > 0 {
+        format!(
+            "\n{}\n",
+            st.warn(&format!(
+                "{} {} still in egrix's backups with the original value. Delete the backups with `egrix fix --forget`.",
+                plural(r.resolved_backups, "resolved secret"),
+                if r.resolved_backups == 1 { "is" } else { "are" }
+            ))
+        )
+    } else {
+        String::new()
+    };
+    format!("{}{backups}", open_steps(r, st))
+}
+
+fn open_steps(r: &Report, st: Style) -> String {
     let open: Vec<&Secret> = r.open_secrets().collect();
     if open.is_empty() {
         return if r.scanned_files == 0 { format!("\n{}\n", st.dim("No agent history found on this machine.")) } else { String::new() };
     }
     let unrotated = open.iter().filter(|s| !s.progress.rotated).count();
     let unmasked = open.iter().filter(|s| !s.progress.masked).count();
+    let live = open.iter().filter(|s| s.is_live()).count();
     let mut steps = Vec::new();
+    if live > 0 {
+        steps.push(format!("rotate the {} the provider still accepts first", plural(live, "credential")));
+    }
     if unrotated > 0 {
-        steps.push(format!("rotate {} at the provider (then `egrix mark <id> --rotated`)", plural(unrotated, "credential")));
+        steps.push(format!(
+            "rotate {} at the provider (then `egrix verify --all` confirms it, or `egrix mark <id> --rotated`)",
+            plural(unrotated, "credential")
+        ));
     }
     if unmasked > 0 {
         steps.push("run `egrix fix` to mask the history".to_string());
@@ -199,7 +242,8 @@ pub fn secret_detail(s: &Secret, r: &Report, paths: &Paths, excerpt: &[ExcerptLi
         ),
         ("file", format!("{}:{}", paths.tilde(&loc.file), loc.line)),
         ("exposed", format!("{} ({}), in {}", time::ago(loc.day, r.today), time::format(loc.day), plural(s.files.len(), "file"))),
-        ("rotated", yes_no(s.progress.rotated)),
+        ("validity", validity(s, r)),
+        ("rotated", if s.rotation_confirmed() { "yes, confirmed by the provider".to_string() } else { yes_no(s.progress.rotated) }),
         ("masked", yes_no(s.progress.masked)),
     ] {
         let _ = writeln!(out, "  {:<11}{v}", st.dim(k));
@@ -236,6 +280,13 @@ fn excerpt_block(lines: &[ExcerptLine], st: Style) -> String {
     out
 }
 
+fn validity(s: &Secret, r: &Report) -> String {
+    match &s.check {
+        Some(c) => format!("{} ({}, {})", c.label(), c.provider, time::ago(c.day, r.today)),
+        None => "not checked (egrix verify <id>)".to_string(),
+    }
+}
+
 fn yes_no(b: bool) -> String {
     if b { "yes" } else { "no" }.to_string()
 }
@@ -260,6 +311,7 @@ mod tests {
             occurrences: 1,
             new: false,
             progress: Progress { rotated: false, masked: false, ignored },
+            check: None,
         }
     }
 

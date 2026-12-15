@@ -4,6 +4,11 @@
 //! safe on a transcript that kept growing: undo puts the original text back
 //! where the marker is and touches nothing else, instead of restoring a whole
 //! file from a stale copy.
+//!
+//! A backup is a whole transcript, so it can hold other secrets too. Masking a
+//! secret also takes its value out of the backups kept for the others, and
+//! `forget` deletes the backups of resolved secrets, so a cleanup does not
+//! leave a second copy of the values behind.
 
 use crate::model::Secret;
 use crate::paths::Paths;
@@ -19,7 +24,7 @@ pub fn marker(id: &str) -> String {
 /// Mask `secret` in every file that holds it. Returns how many files changed.
 /// A file that cannot be written does not discard the edits already made: they
 /// are recorded in `state` and the first error is returned afterwards.
-pub fn mask(paths: &Paths, state: &mut State, secret: &Secret) -> Result<usize> {
+pub fn mask(paths: &Paths, rules: &RuleSet, state: &mut State, secret: &Secret) -> Result<usize> {
     let Some(value) = secret.value.as_deref() else { bail!("{} is already masked", secret.rule) };
     let mut edits = state.masked.get(&secret.id).map(|m| m.edits.clone()).unwrap_or_default();
     let (mut changed, mut failure) = (0, None);
@@ -71,13 +76,70 @@ pub fn mask(paths: &Paths, state: &mut State, secret: &Secret) -> Result<usize> 
                 preview: secret.preview.clone(),
                 location: secret.location.clone(),
                 edits,
+                forgotten: false,
             },
         );
+        if let Err(e) = scrub_backups(rules, state, &secret.id, value) {
+            failure.get_or_insert(e);
+        }
     }
     match failure {
         Some(error) => Err(error).context("some files could not be masked; the edits that succeeded are recorded"),
         None => Ok(changed),
     }
+}
+
+/// Take `value` out of the backups kept for the other masked secrets. Each
+/// backup must still yield its own secret afterwards, or undo would break; a
+/// backup where that is not so is left as it is.
+fn scrub_backups(rules: &RuleSet, state: &State, id: &str, value: &str) -> Result<()> {
+    let marker = marker(id);
+    let mut failure = None;
+    for (other, record) in state.masked.iter().filter(|(other, r)| other.as_str() != id && !r.forgotten) {
+        for edit in &record.edits {
+            let Ok(content) = read(&edit.backup) else { continue };
+            let (scrubbed, count) = replace(&content, value, &marker);
+            if count == 0 || original_text(rules, &scrubbed, other).is_none() {
+                continue;
+            }
+            if let Err(e) = write(&edit.backup, &scrubbed) {
+                failure.get_or_insert(e);
+            }
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+/// Whether a secret is masked with its backups still on disk.
+pub fn has_backup(state: &State, id: &str) -> bool {
+    state.masked.get(id).is_some_and(|r| !r.forgotten && r.edits.iter().any(|e| e.backup.exists()))
+}
+
+/// Delete the backups of these masked secrets. Their record stays, so they
+/// are still listed as masked, but undo is no longer possible. Returns how
+/// many files were deleted.
+pub fn forget(state: &mut State, ids: &[String]) -> Result<usize> {
+    let mut deleted = 0;
+    let mut failure = None;
+    for id in ids {
+        let Some(record) = state.masked.get_mut(id) else { continue };
+        let mut left = false;
+        for edit in &record.edits {
+            match std::fs::remove_file(&edit.backup) {
+                Ok(()) => deleted += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    left = true;
+                    failure.get_or_insert(anyhow!(e).context(format!("cannot delete {}", edit.backup.display())));
+                }
+            }
+        }
+        if let Some(dir) = record.edits.first().and_then(|e| e.backup.parent()) {
+            let _ = std::fs::remove_dir(dir);
+        }
+        record.forgotten = !left;
+    }
+    failure.map_or(Ok(deleted), Err)
 }
 
 /// Copy a transcript aside before it is rewritten.
@@ -96,6 +158,9 @@ fn backup(paths: &Paths, secret: &Secret, file: &Path, index: usize) -> Result<E
 /// the record is kept, so a retry can finish the files that were not restored.
 pub fn unmask(rules: &RuleSet, state: &mut State, id: &str) -> Result<usize> {
     let Some(record) = state.masked.get(id) else { bail!("nothing masked with id {id}") };
+    if record.forgotten {
+        bail!("the backup of {} was deleted with `egrix fix --forget`, so the value cannot be put back", &id[..id.len().min(8)]);
+    }
     let marker = marker(id);
     let (mut restored, mut failure) = (0, None);
     for edit in &record.edits {
@@ -225,6 +290,7 @@ mod tests {
                 preview: "****".into(),
                 location: Location { agent: Agent::Claude, file: file.clone(), line: 1, repo: None, branch: None, day: 0 },
                 edits: vec![state::Edit { file: file.clone(), backup }],
+                forgotten: false,
             },
         );
 
@@ -274,10 +340,11 @@ mod tests {
             occurrences: 1,
             new: false,
             progress: Default::default(),
+            check: None,
         };
         let mut state = State::default();
 
-        let error = mask(&paths, &mut state, &secret).unwrap_err();
+        let error = mask(&paths, &RuleSet::bundled(), &mut state, &secret).unwrap_err();
         assert!(format!("{error:#}").contains("missing.jsonl"), "{error:#}");
         assert!(state.masked.contains_key(&secret.id), "the successful edit must be recorded");
         assert!(!read(&good).unwrap().contains(value));

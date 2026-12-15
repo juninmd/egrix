@@ -21,6 +21,17 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "egrix guard claude",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   },
   "permissions": {

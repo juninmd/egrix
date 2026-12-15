@@ -14,10 +14,11 @@ pub enum Agent {
     Gemini,
     Copilot,
     Antigravity,
+    Opencode,
 }
 
 impl Agent {
-    pub const ALL: [Agent; 5] = [Agent::Claude, Agent::Codex, Agent::Gemini, Agent::Copilot, Agent::Antigravity];
+    pub const ALL: [Agent; 6] = [Agent::Claude, Agent::Codex, Agent::Gemini, Agent::Copilot, Agent::Antigravity, Agent::Opencode];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -26,6 +27,7 @@ impl Agent {
             Agent::Gemini => "gemini",
             Agent::Copilot => "copilot",
             Agent::Antigravity => "antigravity",
+            Agent::Opencode => "opencode",
         }
     }
 }
@@ -107,6 +109,27 @@ pub struct Progress {
     pub ignored: bool,
 }
 
+/// The last answer a provider gave about a credential (`egrix verify`). Only
+/// the verdict and the day: never the value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    /// `true` when the provider accepted the credential.
+    pub live: bool,
+    pub provider: String,
+    pub day: Day,
+}
+
+impl Check {
+    /// `valid` or `invalid`, as `egrix verify` prints it.
+    pub fn label(&self) -> &'static str {
+        if self.live {
+            "valid"
+        } else {
+            "invalid"
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Secret {
     /// Stable id: a truncated SHA-256 of rule and value. Never the value.
@@ -126,11 +149,22 @@ pub struct Secret {
     /// Not in the baseline yet.
     pub new: bool,
     pub progress: Progress,
+    /// The provider's last answer, if the user asked for one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check: Option<Check>,
 }
 
 impl Secret {
     pub fn is_open(&self) -> bool {
         !self.progress.ignored && !(self.progress.rotated && self.progress.masked)
+    }
+    /// The provider said, last time it was asked, that the credential works.
+    pub fn is_live(&self) -> bool {
+        self.check.as_ref().is_some_and(|c| c.live)
+    }
+    /// The rotation is backed by the provider rejecting the credential.
+    pub fn rotation_confirmed(&self) -> bool {
+        self.progress.rotated && self.check.as_ref().is_some_and(|c| !c.live)
     }
 }
 
@@ -181,10 +215,14 @@ impl Host {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Report {
     pub scanned_files: usize,
+    /// Transcripts over the size cap, not read.
+    pub skipped_files: usize,
     pub agents: Vec<Agent>,
     pub today: Day,
     pub secrets: Vec<Secret>,
     pub hosts: Vec<Host>,
+    /// Resolved secrets whose backup, with the original value, is still on disk.
+    pub resolved_backups: usize,
 }
 
 impl Report {
@@ -239,6 +277,7 @@ mod tests {
             occurrences: 1,
             new: false,
             progress,
+            check: None,
         }
     }
 

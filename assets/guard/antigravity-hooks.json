@@ -9,6 +9,12 @@
         "matcher": "*",
         "hooks": [{ "type": "command", "command": "egrix guard antigravity", "timeout": 10 }]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [{ "type": "command", "command": "egrix guard antigravity", "timeout": 10 }]
+      }
     ]
   }
 }

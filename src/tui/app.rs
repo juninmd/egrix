@@ -8,7 +8,7 @@ use crate::report::{plural, repo_label};
 use crate::scan::{self, Env, Options};
 use crate::state::State;
 use crate::verify::{self, Outcome};
-use crate::{commands, fix, time};
+use crate::{commands, fix, guard_setup, time};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 
@@ -83,19 +83,23 @@ pub struct App {
     pub period: usize,
     pub show_remote: bool,
     pub revealed: HashSet<String>,
-    /// What each provider said, by secret id. Kept for this session only.
+    /// What each provider said in this session, by secret id. Clear answers
+    /// are also saved in the state and show up in the next session.
     pub checks: HashMap<String, Outcome>,
     /// A confirmed check, run after the next frame so "checking…" is on screen.
     pub checking: Option<String>,
     pub view: Option<View>,
     pub modal: Option<Modal>,
     pub quit: bool,
+    /// Agents found on this machine, and whether `egrix guard` is on for each.
+    pub guard: Vec<(&'static str, guard_setup::Status)>,
 }
 
 impl App {
     /// `report` is the result of the scan `tui` runs while the first frame is
     /// already on screen.
     pub fn new(env: Env, report: Report) -> Self {
+        let env_paths = env.paths.clone();
         Self {
             env,
             report,
@@ -112,6 +116,11 @@ impl App {
             view: None,
             modal: None,
             quit: false,
+            guard: guard_setup::ALL
+                .into_iter()
+                .map(|a| (guard_setup::name(a), guard_setup::status(a, &env_paths).0))
+                .filter(|(_, s)| *s != guard_setup::Status::NoAgent)
+                .collect(),
         }
     }
 
@@ -389,8 +398,13 @@ impl App {
     }
 
     pub fn ask_unmask_all(&mut self) {
-        let ids: Vec<String> =
-            self.secrets().into_iter().map(|i| &self.report.secrets[i]).filter(|s| s.progress.masked).map(|s| s.id.clone()).collect();
+        let ids: Vec<String> = self
+            .secrets()
+            .into_iter()
+            .map(|i| &self.report.secrets[i])
+            .filter(|s| s.progress.masked && fix::has_backup(&self.env.state, &s.id))
+            .map(|s| s.id.clone())
+            .collect();
         if ids.is_empty() {
             self.info("Undo all", vec!["Nothing in this list is masked.".into()]);
             return;
@@ -440,7 +454,20 @@ impl App {
             Some(value) => verify::check(&s.rule, value),
             None => Outcome::Unsupported,
         };
+        let provider = s.value.as_deref().and_then(|v| verify::provider(&s.rule, v));
+        let note = commands::record(&mut self.env.state, s, &outcome, provider, self.report.today);
+        let state = &self.env.state;
+        if let Some(s) = self.report.secrets.iter_mut().find(|s| s.id == id) {
+            s.check = state.checks.get(&id).cloned();
+            s.progress.rotated = state.rotated.contains(&id);
+            s.new = false;
+        }
         self.checks.insert(id, outcome);
+        if let Err(e) = self.save() {
+            self.info("Verify", vec![format!("The answer could not be saved: {e:#}")]);
+        } else if let Some(note) = note {
+            self.info("Verify", vec![note]);
+        }
     }
 
     pub fn set_host(&mut self, allow: bool) -> Result<()> {
@@ -474,7 +501,7 @@ impl App {
                 let mut failure = None;
                 for id in ids {
                     let Some(secret) = self.report.secrets.iter().find(|s| s.id == id).cloned() else { continue };
-                    let result = fix::mask(&self.env.paths, &mut self.env.state, &secret);
+                    let result = fix::mask(&self.env.paths, &self.env.rules, &mut self.env.state, &secret);
                     self.env.state.known.insert(id.clone());
                     self.revealed.remove(&id);
                     if let Err(error) = result {
