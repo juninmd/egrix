@@ -3,5 +3,5 @@
   "private": true,
   "type": "module",
   "description": "Regenerates docs/screenshots from a synthetic HOME",
-  "dependencies": { "@xterm/xterm": "^5.5.0" }
+  "dependencies": { "@xterm/xterm": "^6.0.0" }
 }
