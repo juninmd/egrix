@@ -52,7 +52,9 @@ egrix update --check         # only report
 egrix update --disable-auto  # keep checking, never install on its own
 ```
 
-Environment: `EGRIX_AUTO_UPDATE=0|notify|1` and `EGRIX_NO_UPDATE=1` (no checks at all).
+Environment: `EGRIX_AUTO_UPDATE=0|notify|1` (`0` or `off` turns
+update checks off, `notify` only reports a newer release, `1` checks and
+installs) and `EGRIX_NO_UPDATE=1` (no checks at all; `CI=true` also skips them).
 
 ## Install
 
@@ -335,6 +337,7 @@ repository being scanned, so a cloned project cannot switch detection off.
 | `~/.config/egrix/hosts.toml` | your allow and deny lists |
 | `~/.config/egrix/rules/*.toml` | your rules |
 | `~/.config/egrix/state.json` | baseline, what you rotated, masked or ignored, and the providers' last answers |
+| `~/.config/egrix/update.json` | last update check, latest release and the auto-install setting |
 | `~/.local/share/egrix/backup/` | originals of masked files |
 
 `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are honored. State stores fingerprints
@@ -351,12 +354,16 @@ src/
   sources.rs    where each agent keeps its history
   rules.rs      secret rules and matching
   guard.rs      live answers to agent hooks
+  guard_setup.rs  guard --status and --install for each agent's hook config
   hosts.rs      host extraction and verdicts
   git.rs        working directory to repository, without running git
   fix.rs        masking and undo
   context.rs    readable transcript excerpts, redacted
   state.rs      what you already know and did
+  paths.rs      the only place that builds paths under HOME
+  time.rs       UTC day numbers without a date dependency
   verify.rs     opt-in check with the credential's provider
+  update.rs     daily update check and SHA-256 verified install
   model.rs      the data everything else shares
   report/       text, JSON, SARIF
   tui/          app (state), ui (drawing), mod (keys)
@@ -378,9 +385,10 @@ dashboard included, renders that same report.
 ## Development
 
 ```sh
-cargo test
-cargo clippy --all-targets -- -D warnings
 cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo clippy --all-targets --no-default-features --locked -- -D warnings
 ```
 
 ## Releasing
