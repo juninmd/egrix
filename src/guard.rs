@@ -251,9 +251,14 @@ pub fn redact(rules: &RuleSet, text: &str) -> String {
     for line in text.lines() {
         for hit in rules.find(line) {
             let marker = format!("[REDACTED:{}]", rules.rule(hit.rule).id);
-            while let Some(start) = out.find(hit.value) {
+            // Advance past the replacement so a marker that contains the value
+            // is not matched again, while later occurrences still are.
+            let mut cursor = 0;
+            while let Some(found) = out[cursor..].find(hit.value) {
+                let start = cursor + found;
                 let end = rules::span_end(&out, start, hit.value);
                 out.replace_range(start..end, &marker);
+                cursor = start + marker.len();
             }
         }
     }
@@ -611,6 +616,14 @@ mod tests {
     fn redact_removes_a_whole_private_key() {
         let text = "key:\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----\nthanks";
         assert_eq!(redact(&rules(), text), "key:\n[REDACTED:private-key-block]\nthanks");
+    }
+
+    #[test]
+    fn redact_terminates_when_the_marker_contains_the_matched_value() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("word.toml"), "[[rules]]\nid = 'word'\npattern = 'REDACTED'\n").unwrap();
+        let custom = RuleSet::load(dir.path());
+        assert_eq!(redact(&custom, "say REDACTED now"), "say [REDACTED:word] now");
     }
 
     #[test]

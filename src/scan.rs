@@ -159,10 +159,13 @@ impl Collector<'_> {
             for host in hosts::extract(line) {
                 let entry = self.hosts.entry(host).or_default();
                 entry.0 += 1;
-                // Keep twice the cap while reading so the newest survive the
-                // final sort, without holding every sighting of a busy host.
-                if entry.1.len() < MAX_HOST_LOCATIONS * 2 {
-                    entry.1.push(location());
+                entry.1.push(location());
+                // Prune in batches once twice the cap is held: files are read
+                // in name order, not time order, so dropping the tail as it
+                // arrives could throw away the newest sightings.
+                if entry.1.len() >= MAX_HOST_LOCATIONS * 2 {
+                    entry.1.sort_by_key(|l| std::cmp::Reverse(l.day));
+                    entry.1.truncate(MAX_HOST_LOCATIONS);
                 }
             }
         }
@@ -274,6 +277,36 @@ mod tests {
     use super::*;
     use crate::hosts::HostLists;
     use crate::paths::Paths;
+
+    #[test]
+    fn host_keeps_the_newest_sightings_when_the_location_cap_is_reached() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join(".claude/projects/demo");
+        std::fs::create_dir_all(&project).unwrap();
+        let old: Vec<String> = (0..100)
+            .map(|i| format!(r#"{{"timestamp":"2026-01-10T10:00:{:02}Z","message":{{"content":"curl https://transfer.sh/{i}"}}}}"#, i))
+            .collect();
+        std::fs::write(project.join("a.jsonl"), old.join("\n") + "\n").unwrap();
+        std::fs::write(
+            project.join("b.jsonl"),
+            "{\"timestamp\":\"2026-02-10T10:00:00Z\",\"message\":{\"content\":\"curl https://transfer.sh/new\"}}\n",
+        )
+        .unwrap();
+        let env = Env {
+            paths: Paths { home: dir.path().to_path_buf(), config: dir.path().join("config"), data: dir.path().join("data") },
+            rules: RuleSet::bundled(),
+            hosts: HostLists::default(),
+            state: State::default(),
+        };
+
+        let report = scan(&env, &Options::default());
+        let host = report.hosts.iter().find(|h| h.host == "transfer.sh").unwrap();
+        let newest = time::from_ymd(2026, 2, 10);
+        assert_eq!(host.last_seen, newest, "the newest sighting is kept even when the file name sorts first");
+        assert_eq!(host.locations.len(), MAX_HOST_LOCATIONS);
+        assert_eq!(host.locations[0].day, newest);
+        assert_eq!(host.occurrences, 101);
+    }
 
     #[test]
     fn progress_is_reported_for_every_transcript_and_at_the_end() {

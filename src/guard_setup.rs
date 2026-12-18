@@ -211,12 +211,18 @@ pub fn apply(change: &Change) -> Result<Option<PathBuf>> {
     if let Some(dir) = change.file.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     }
+    // The settings file and its backup can hold credentials; keep the mode the
+    // user chose instead of falling back to the process umask.
+    let permissions = std::fs::metadata(&change.file).ok().map(|m| m.permissions());
     let backup = match &change.old {
         Some(old) => {
             let mut name = change.file.file_name().unwrap_or_default().to_os_string();
             name.push(".egrix-bak");
             let backup = change.file.with_file_name(name);
             std::fs::write(&backup, old).with_context(|| format!("cannot write {}", backup.display()))?;
+            if let Some(p) = &permissions {
+                let _ = std::fs::set_permissions(&backup, p.clone());
+            }
             Some(backup)
         }
         None => None,
@@ -225,6 +231,9 @@ pub fn apply(change: &Change) -> Result<Option<PathBuf>> {
     tmp.push(".egrix-tmp");
     let tmp = PathBuf::from(tmp);
     std::fs::write(&tmp, &change.new).with_context(|| format!("cannot write {}", tmp.display()))?;
+    if let Some(p) = permissions {
+        let _ = std::fs::set_permissions(&tmp, p);
+    }
     std::fs::rename(&tmp, &change.file).with_context(|| format!("cannot replace {}", change.file.display()))?;
     Ok(backup)
 }
@@ -280,6 +289,25 @@ mod tests {
         assert_eq!(status(Hook::Claude, &p).0, Status::On);
         assert_eq!(std::fs::read_to_string(backup).unwrap(), old.to_string());
         assert!(plan(Hook::Claude, &p).unwrap().is_noop());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_keeps_the_permissions_of_the_settings_file_and_its_backup() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        let file = dir.path().join(".claude/settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"env":{"TOKEN":"secret"}}"#).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let backup = apply(&plan(Hook::Claude, &p).unwrap()).unwrap().unwrap();
+
+        for path in [&file, &backup] {
+            let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{} must stay owner-only", path.display());
+        }
     }
 
     #[test]
