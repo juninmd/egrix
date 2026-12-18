@@ -467,6 +467,18 @@ fn host_detail(h: &Host, app: &App, advice: Vec<Span<'static>>) -> Vec<Line<'sta
     ]
 }
 
+/// Case-insensitive span of `needle` in `text`, as byte offsets into `text`.
+/// ASCII folding only: both sides keep their byte lengths and char boundaries,
+/// so the offsets can be used to slice the original text.
+fn highlight_range(text: &str, needle: &str) -> Option<(usize, usize)> {
+    if needle.is_empty() {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    let target = needle.to_ascii_lowercase();
+    lower.find(&target).map(|at| (at, at + target.len()))
+}
+
 fn draw_view(frame: &mut Frame, view: &View, area: Rect) {
     let inner = Rect { x: area.x + 1, y: area.y, width: area.width.saturating_sub(2), height: area.height };
     let shown = view.pages.len();
@@ -480,15 +492,13 @@ fn draw_view(frame: &mut Frame, view: &View, area: Rect) {
     lines.push(Line::default());
     for l in &page.lines {
         let mut spans = vec![dim(format!("{:>6}  {} ", l.number, cell(&l.role, 10)))];
-        let lower = l.text.to_lowercase();
-        match lower.find(&view.needle.to_lowercase()).filter(|_| !view.needle.is_empty() && lower.len() == l.text.len()) {
-            Some(at) => {
-                let end = at + view.needle.len();
-                spans.push(plain(l.text[..at].to_string()));
-                spans.push(Span::styled(l.text[at..end].to_string(), Style::default().fg(Color::Black).bg(WARN)));
-                spans.push(plain(l.text[end..].to_string()));
-            }
-            None => spans.push(if l.hit { plain(l.text.clone()) } else { dim(l.text.clone()) }),
+        let range = highlight_range(&l.text, &view.needle);
+        if let Some((at, end)) = range {
+            spans.push(plain(l.text[..at].to_string()));
+            spans.push(Span::styled(l.text[at..end].to_string(), Style::default().fg(Color::Black).bg(WARN)));
+            spans.push(plain(l.text[end..].to_string()));
+        } else {
+            spans.push(if l.hit { plain(l.text.clone()) } else { dim(l.text.clone()) });
         }
         lines.push(Line::from(spans));
     }
@@ -553,4 +563,26 @@ fn draw_modal(frame: &mut Frame, modal: &Modal) {
         Block::default().borders(Borders::ALL).border_style(fg(ACCENT)).title(title).padding(ratatui::widgets::Padding::horizontal(1));
     frame.render_widget(Clear, rect);
     frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block), rect);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn highlight_range_finds_ascii_case_insensitively() {
+        let text = "visit HTTPS://EXAMPLE.COM/x";
+        let (start, end) = highlight_range(text, "example.com").unwrap();
+        assert_eq!(&text[start..end], "EXAMPLE.COM");
+        assert_eq!(highlight_range(text, ""), None);
+    }
+
+    #[test]
+    fn highlight_range_uses_ascii_folding_and_keeps_char_boundaries() {
+        // `İ` grows when lowercased and `K` shrinks, so the total byte length
+        // stays the same while Unicode offsets no longer line up.
+        let text = "İİhttps://K.com/x";
+        let (start, end) = highlight_range(text, "K.com").unwrap();
+        assert_eq!(&text[start..end], "K.com");
+    }
 }

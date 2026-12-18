@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/juninmd/egrix/actions/workflows/ci.yml"><img src="https://github.com/juninmd/egrix/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
   <a href="https://crates.io/crates/egrix"><img src="https://img.shields.io/crates/v/egrix?color=f97316" alt="crates.io"></a>
-  <img src="https://img.shields.io/badge/rust-1.85%2B-f97316" alt="Rust 1.85+">
+  <img src="https://img.shields.io/badge/rust-1.88%2B-f97316" alt="Rust 1.88+">
   <img src="https://img.shields.io/badge/network-updates%20%26%20opt--in%20checks-22d3ee" alt="Network: updates and opt-in checks">
   <img src="https://img.shields.io/badge/license-MIT-818cf8" alt="MIT">
 </p>
@@ -60,7 +60,7 @@ Environment: `EGRIX_AUTO_UPDATE=0|notify|1` and `EGRIX_NO_UPDATE=1` (no checks a
 cargo install egrix
 ```
 
-Needs Rust 1.85 or newer. For a build without the dashboard, add
+Needs Rust 1.88 or newer. For a build without the dashboard, add
 `--no-default-features`.
 
 Prebuilt binaries for Linux (x86_64, aarch64), macOS (Apple silicon) and

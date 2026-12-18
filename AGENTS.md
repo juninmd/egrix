@@ -6,7 +6,7 @@ que trabalham neste repositório. Para o uso da ferramenta, veja o
 
 ## O que é o projeto
 
-`egrix` é uma CLI em Rust (edition 2021, MSRV 1.85) que lê os transcripts
+`egrix` é uma CLI em Rust (edition 2021, MSRV 1.88) que lê os transcripts
 locais de agentes de IA e encontra credenciais vazadas e destinos de rede
 suspeitos. O scan roda offline e redige todo valor que imprime. A rede só é
 usada pelo auto-update (GitHub Releases) e por `egrix verify`, que o usuário

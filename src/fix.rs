@@ -171,7 +171,13 @@ pub fn unmask(rules: &RuleSet, state: &mut State, id: &str) -> Result<usize> {
                 continue;
             }
         };
-        let Ok(current) = read(&edit.file) else { continue };
+        let current = match read(&edit.file) {
+            Ok(current) => current,
+            Err(e) => {
+                failure.get_or_insert(e);
+                continue;
+            }
+        };
         if !current.contains(&marker) {
             continue;
         }
@@ -270,6 +276,34 @@ mod tests {
     fn replaces_only_standalone_occurrences() {
         let (out, n) = replace("key=s3cretvalue and fn s3cretvalueHandler()", "s3cretvalue", "[X]");
         assert_eq!((out.as_str(), n), ("key=[X] and fn s3cretvalueHandler()", 1));
+    }
+
+    #[test]
+    fn unmask_keeps_the_record_when_a_transcript_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("blocked.jsonl");
+        let backup = dir.path().join("backup.jsonl");
+        let value = format!("AKIA{}", "IOSFODNN7EXAMPLE");
+        let id = rules::fingerprint("aws-access-key-id", &value);
+        // A directory where the transcript path should be makes reading fail.
+        std::fs::create_dir(&file).unwrap();
+        std::fs::write(&backup, format!("key {value}\n")).unwrap();
+        let mut state = State::default();
+        state.masked.insert(
+            id.clone(),
+            state::Masked {
+                rule: "aws-access-key-id".into(),
+                severity: Severity::High,
+                preview: rules::preview(&value),
+                location: Location { agent: Agent::Claude, file: file.clone(), line: 1, repo: None, branch: None, day: 0 },
+                edits: vec![state::Edit { file, backup: backup.clone() }],
+                forgotten: false,
+            },
+        );
+
+        assert!(unmask(&RuleSet::bundled(), &mut state, &id).is_err(), "a file that cannot be read must fail the undo");
+        assert!(state.masked.contains_key(&id), "the record is kept so a retry can finish");
+        assert!(backup.exists(), "the only copy of the original value is not deleted");
     }
 
     #[test]
