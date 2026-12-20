@@ -7,6 +7,11 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+  workflow_dispatch:
 
 # Least privilege by default: the pipeline reads the repo. Each job opts into the
 # narrow extra scope it needs (bump-version/release: contents:write; build &
@@ -28,6 +33,7 @@ env:
 jobs:
   check-version:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
@@ -127,6 +133,7 @@ jobs:
     needs: check-version
     if: needs.check-version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -166,6 +173,7 @@ jobs:
     needs: check-version
     if: needs.check-version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -201,6 +209,7 @@ jobs:
     needs: [check-version, ci-lint, ci-test]
     if: needs.check-version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     outputs:
@@ -272,14 +281,9 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
             artifact: egrix-linux-aarch64
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            artifact: egrix-macos-aarch64
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-            artifact: egrix-windows-x86_64.exe
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       # harden-runner is Linux-only; skip on the macOS/Windows matrix legs.
       - name: Harden runner
@@ -338,10 +342,87 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}
 
+  # Desktop binaries are expensive (macOS 10x, Windows 2x). They only build on
+  # manual dispatch so routine automatic releases stay on Linux runners.
+  build-desktop:
+    needs: [check-version, bump-version]
+    if: needs.check-version.outputs.should_release == 'true' && github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            artifact: egrix-macos-aarch64
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            artifact: egrix-windows-x86_64.exe
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.bump-version.outputs.sha }}
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ matrix.artifact }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.artifact }}-cargo-
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Prepare artifact (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          cp target/${{ matrix.target }}/release/egrix ${{ matrix.artifact }}
+          chmod +x ${{ matrix.artifact }}
+
+      - name: Prepare artifact (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          Copy-Item "target\${{ matrix.target }}\release\egrix.exe" "${{ matrix.artifact }}"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ matrix.artifact }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+
   release:
-    needs: [check-version, bump-version, build]
-    if: needs.check-version.outputs.should_release == 'true'
+    needs: [check-version, bump-version, build, build-desktop]
+    if: >-
+      always() && !cancelled() &&
+      needs.check-version.outputs.should_release == 'true' &&
+      needs.bump-version.result == 'success' &&
+      needs.build.result == 'success' &&
+      (needs.build-desktop.result == 'success' || needs.build-desktop.result == 'skipped')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Creating the GitHub Release + tag needs write to repo contents.
     permissions:
       contents: write
@@ -412,10 +493,7 @@ jobs:
           draft: false
           prerelease: false
           files: |
-            artifacts/egrix-linux-x86_64
-            artifacts/egrix-linux-aarch64
-            artifacts/egrix-macos-aarch64
-            artifacts/egrix-windows-x86_64.exe
+            artifacts/egrix-*
             artifacts/sha256sums.txt
             artifacts/*.intoto.jsonl
         env:
@@ -430,6 +508,7 @@ jobs:
     needs: [check-version, bump-version, release]
     if: needs.check-version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write # mint the OIDC token for crates.io Trusted Publishing
