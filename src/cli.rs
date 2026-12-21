@@ -37,7 +37,7 @@ pub enum Command {
         #[arg(long, value_enum, default_value = "repo")]
         group: Group,
         /// Show the transcript around one secret, by id
-        #[arg(long, value_name = "ID")]
+        #[arg(long, value_name = "ID", conflicts_with_all = ["json", "sarif"])]
         show: Option<String>,
     },
     /// List external hosts the agents touched
@@ -47,7 +47,7 @@ pub enum Command {
         #[command(flatten)]
         output: Output,
         /// Show the transcript around each sighting of one host
-        #[arg(long, value_name = "HOST")]
+        #[arg(long, value_name = "HOST", conflicts_with_all = ["json", "sarif"])]
         show: Option<String>,
         /// Include allowed hosts in the list
         #[arg(long)]

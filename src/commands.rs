@@ -280,7 +280,9 @@ pub fn hosts(action: &HostsAction) -> Result<ExitCode> {
             println!("{host} is flagged, with its subdomains.");
         }
         HostsAction::Remove { host } => {
-            let host = host_target(host)?;
+            // No validity check: an entry saved before the check existed must
+            // still be removable.
+            let host = hosts::normalize(host);
             if !env.hosts.remove(&host) {
                 bail!("{host} is on neither list");
             }
@@ -294,8 +296,8 @@ pub fn hosts(action: &HostsAction) -> Result<ExitCode> {
 /// Accept a host, a host:port or a URL and reduce it to the host list form.
 fn host_target(input: &str) -> Result<String> {
     let host = hosts::normalize(input);
-    if host.is_empty() {
-        bail!("`{input}` is not a host");
+    if !hosts::is_valid(&host) {
+        bail!("`{input}` is not a host. Give a name like example.com (it covers subdomains), an IP address or a URL.");
     }
     Ok(host)
 }

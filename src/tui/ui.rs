@@ -120,19 +120,48 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
             plain(label)
         });
     }
-    let open = app.open_secrets().count();
-    let flagged = app.flagged_hosts().count();
-    let mut status = vec![dim(format!("period: {} · ", PERIODS[app.period].1))];
-    status.push(colored(format!("{} open", plural(open, "secret")), if open > 0 { BAD } else { GOOD }));
-    status.push(dim(" · "));
-    status.push(colored(plural(flagged, "flagged host"), if flagged > 0 { BAD } else { GOOD }));
-    status.push(plain(" "));
-    let [left, right] =
-        Layout::horizontal([Constraint::Min(10), Constraint::Length(status.iter().map(|s| s.content.chars().count() as u16).sum())])
-            .areas(area);
+    let room = (area.width as usize).saturating_sub(width(&spans));
+    let status = header_status(app.open_secrets().count(), app.flagged_hosts().count(), PERIODS[app.period].1, room);
+    let [left, right] = Layout::horizontal([Constraint::Min(10), Constraint::Length(width(&status) as u16)]).areas(area);
     let block = Block::default().borders(Borders::BOTTOM).border_style(fg(DIM));
     frame.render_widget(Paragraph::new(Line::from(spans)).block(block.clone()), left);
     frame.render_widget(Paragraph::new(Line::from(status)).block(block), right);
+}
+
+fn width(spans: &[Span]) -> usize {
+    spans.iter().map(|s| s.content.chars().count()).sum()
+}
+
+/// The header's right side, as long as fits in `room` columns: the full line,
+/// then without the period, then only the counts, then nothing. The tabs on
+/// the left always stay readable.
+fn header_status(open: usize, flagged: usize, period: &str, room: usize) -> Vec<Span<'static>> {
+    let open_color = if open > 0 { BAD } else { GOOD };
+    let flagged_color = if flagged > 0 { BAD } else { GOOD };
+    let full = |period: Option<&str>| {
+        let mut spans = period.map(|p| vec![dim(format!("period: {p} · "))]).unwrap_or_default();
+        spans.extend([
+            colored(format!("{} open", plural(open, "secret")), open_color),
+            dim(" · "),
+            colored(plural(flagged, "flagged host"), flagged_color),
+            plain(" "),
+        ]);
+        spans
+    };
+    let short =
+        vec![colored(format!("{open} open"), open_color), dim(" · "), colored(format!("{flagged} flagged"), flagged_color), plain(" ")];
+    [full(Some(period)), full(None), short].into_iter().find(|s| width(s) < room).unwrap_or_default()
+}
+
+/// The key hints that fit in `room` columns. Screen-specific hints are dropped
+/// from the end first; `?` (which lists every key) and `q` always stay.
+fn fit_keys<'a>(mut keys: Vec<(&'a str, &'a str)>, room: usize) -> Vec<(&'a str, &'a str)> {
+    let used = |keys: &[(&str, &str)]| 1 + keys.iter().map(|(k, l)| k.chars().count() + l.chars().count() + 3).sum::<usize>();
+    while used(&keys) > room {
+        let Some(i) = keys.iter().rposition(|(k, _)| !matches!(*k, "?" | "q" | "esc")) else { break };
+        keys.remove(i);
+    }
+    keys
 }
 
 /// A scrolling list: `lines` with the line at `selected` highlighted and kept
@@ -216,11 +245,11 @@ fn draw_summary(frame: &mut Frame, app: &App, area: Rect) {
         heading("By repository"),
     ];
     let rows = app.repos();
-    let width = rows.iter().map(|r| r.label.chars().count()).max().unwrap_or(10).clamp(10, (area.width as usize).saturating_sub(40));
-    lines.push(Line::from(vec![
-        dim(cell(if app.show_remote { "repository (remote)" } else { "repository (name)" }, width + 2)),
-        dim("   open   high  flagged  unknown"),
-    ]));
+    let title = if app.show_remote { "repository (remote)" } else { "repository (name)" };
+    // Wide enough for the column title too, so it is never cut to `repository …`.
+    let longest = rows.iter().map(|r| r.label.chars().count()).max().unwrap_or(0).max(title.chars().count());
+    let width = longest.min((area.width as usize).saturating_sub(40)).max(10);
+    lines.push(Line::from(vec![dim(cell(title, width + 2)), dim("   open   high  flagged  unknown")]));
     let first_row = lines.len();
     for row in &rows {
         let num = |n: usize, w: usize, color: Color| colored(format!("{n:>w$}"), if n > 0 { color } else { DIM });
@@ -250,7 +279,7 @@ fn draw_summary(frame: &mut Frame, app: &App, area: Rect) {
         let i = first_row + app.cursor();
         lines[i] = std::mem::take(&mut lines[i]).patch_style(Style::default().add_modifier(Modifier::REVERSED));
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
 fn draw_secrets(frame: &mut Frame, app: &App, area: Rect) {
@@ -536,7 +565,7 @@ fn draw_keys(frame: &mut Frame, app: &App, area: Rect) {
         k
     };
     let mut spans = vec![plain(" ")];
-    for (key, label) in keys {
+    for (key, label) in fit_keys(keys, area.width as usize) {
         spans.push(bold(key, ACCENT));
         spans.push(dim(format!(" {label}  ")));
     }
@@ -545,8 +574,8 @@ fn draw_keys(frame: &mut Frame, app: &App, area: Rect) {
 
 fn draw_modal(frame: &mut Frame, modal: &Modal) {
     let (title, lines, footer) = match modal {
-        Modal::Confirm { lines, label, .. } => (" Confirm ", lines, format!("enter {label}   esc cancel")),
-        Modal::Info { title, lines } => (*title, lines, "esc close".to_string()),
+        Modal::Confirm { lines, label, .. } => (" Confirm ".to_string(), lines, format!("enter {label}   esc cancel")),
+        Modal::Info { title, lines } => (format!(" {title} "), lines, "esc close".to_string()),
     };
     let area = frame.area();
     let width = (lines.iter().map(|l| l.chars().count()).max().unwrap_or(20).max(footer.len()) as u16 + 4)
@@ -568,6 +597,29 @@ fn draw_modal(frame: &mut Frame, modal: &Modal) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn text(spans: &[Span]) -> String {
+        spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn header_status_shrinks_to_leave_the_tabs_readable() {
+        assert_eq!(text(&header_status(6, 7, "all time", 100)), "period: all time · 6 secrets open · 7 flagged hosts ");
+        assert_eq!(text(&header_status(6, 7, "all time", 40)), "6 secrets open · 7 flagged hosts ");
+        assert_eq!(text(&header_status(6, 7, "all time", 25)), "6 open · 7 flagged ");
+        assert!(header_status(6, 7, "all time", 10).is_empty());
+    }
+
+    #[test]
+    fn fit_keys_keeps_help_and_quit_on_a_narrow_terminal() {
+        let keys =
+            vec![("1-3", "screens"), ("↑↓", "move"), ("enter", "transcript"), ("m", "mask"), ("s", "period"), ("?", "help"), ("q", "quit")];
+        assert_eq!(fit_keys(keys.clone(), 200), keys);
+        let fitted = fit_keys(keys, 57);
+        assert_eq!(fitted, [("1-3", "screens"), ("↑↓", "move"), ("enter", "transcript"), ("?", "help"), ("q", "quit")]);
+        let used: usize = 1 + fitted.iter().map(|(k, l)| k.chars().count() + l.chars().count() + 3).sum::<usize>();
+        assert!(used <= 57);
+    }
 
     #[test]
     fn highlight_range_finds_ascii_case_insensitively() {
