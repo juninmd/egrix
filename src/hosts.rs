@@ -174,7 +174,19 @@ pub fn normalize(host: &str) -> String {
         // `host:port`; a bare IPv6 address has more than one colon.
         host = host.split(':').next().unwrap_or(host);
     }
-    host.trim().trim_end_matches('.').to_ascii_lowercase()
+    // A list entry already covers subdomains, so `*.example.com` and
+    // `.example.com` mean `example.com`; kept literally they never matched.
+    let host = host.trim().trim_end_matches('.');
+    let host = host.strip_prefix("*.").unwrap_or(host).trim_start_matches('.');
+    host.to_ascii_lowercase()
+}
+
+/// Whether a normalized entry can name a host: an IP address, or dot-separated
+/// labels of letters, digits, `-` and `_`.
+pub fn is_valid(host: &str) -> bool {
+    is_ip(host)
+        || (!host.is_empty()
+            && host.split('.').all(|label| !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')))
 }
 
 /// Normalize a whole list and drop entries that hold no host at all.
@@ -268,6 +280,26 @@ mod tests {
         assert_eq!(normalize("[2001:DB8::7]:9000"), "2001:db8::7");
         assert_eq!(normalize("pastebin.com."), "pastebin.com");
         assert_eq!(normalize("https://"), "");
+        assert_eq!(normalize("*.Evil.com"), "evil.com");
+        assert_eq!(normalize(".evil.com"), "evil.com");
+    }
+
+    #[test]
+    fn a_wildcard_entry_covers_the_domain_and_its_subdomains() {
+        let mut lists = HostLists::default();
+        lists.set("*.evil.com", false);
+        assert_eq!(lists.verdict("cdn.evil.com").0, Verdict::Flagged);
+        assert_eq!(lists.verdict("evil.com").0, Verdict::Flagged);
+    }
+
+    #[test]
+    fn validates_host_entries() {
+        for ok in ["example.com", "localhost", "my_host.internal", "185.220.101.7", "2001:db8::7"] {
+            assert!(is_valid(ok), "{ok}");
+        }
+        for bad in ["", "not a host", "foo bar.com", "a..b", "ex*ample.com", "ho$t"] {
+            assert!(!is_valid(bad), "{bad}");
+        }
     }
 
     #[test]

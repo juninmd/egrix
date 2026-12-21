@@ -128,6 +128,25 @@ fn host_lists_accept_urls_and_store_the_host() {
 }
 
 #[test]
+fn host_lists_reject_what_is_not_a_host_and_unwrap_wildcards() {
+    let home = home();
+    for bad in ["not a host", "foo bar.com", "ex*mple.com"] {
+        assert_eq!(egrix(home.path(), &["hosts", "deny", bad]).status.code(), Some(2), "{bad}");
+    }
+    assert_eq!(egrix(home.path(), &["hosts", "deny", "*.cdn.example.net"]).status.code(), Some(0));
+    let text = stdout(&egrix(home.path(), &["hosts", "list"]));
+    assert_eq!(text, "allow (0)\ndeny (1)\n  cdn.example.net\n");
+}
+
+#[test]
+fn show_refuses_machine_output_instead_of_ignoring_it() {
+    let home = home();
+    for args in [&["secrets", "--show", "x", "--json"][..], &["egress", "--show", "x.com", "--sarif"]] {
+        assert_eq!(egrix(home.path(), args).status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
 fn ipv6_destinations_are_extracted_and_flagged() {
     let home = home();
     let extra = home.path().join(".claude/projects/shop/s3.jsonl");
