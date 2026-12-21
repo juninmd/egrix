@@ -1,0 +1,4 @@
+# Synthetic PEM headers in the initial commit's unit tests (fake key bodies, not
+# real credentials). The files moved since then, so baseline by fingerprint.
+ff999150a6d2bf18f3c5266d66f6f6e010a0b78f41f5cb0b1a1ce175eddbfd20:src/fix.rs:private-key:150
+ff999150a6d2bf18f3c5266d66f6f6e010a0b78f41f5cb0b1a1ce175eddbfd20:src/rules.rs:private-key:266
