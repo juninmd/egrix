@@ -61,12 +61,12 @@ pub fn headline(r: &Report, scope: Scope, st: Style) -> String {
     out
 }
 
-pub fn summary(r: &Report, st: Style) -> String {
+pub fn summary(r: &Report, reveal: bool, st: Style) -> String {
     let mut out = headline(r, Scope::All, st);
     let open: Vec<&Secret> = r.open_secrets().collect();
     if !open.is_empty() {
         out.push('\n');
-        out.push_str(&secret_rows(&open, Group::Repo, r, st, false));
+        out.push_str(&secret_rows(&open, Group::Repo, r, st, reveal));
     }
     let flagged: Vec<&Host> = r.flagged_hosts().collect();
     if !flagged.is_empty() {
@@ -139,10 +139,7 @@ fn secret_rows(secrets: &[&Secret], group: Group, r: &Report, st: Style, reveal:
                 Severity::Medium => st.warn(&sev),
                 Severity::Low => st.dim(&sev),
             };
-            let value = match (&s.value, reveal) {
-                (Some(v), true) => v.clone(),
-                _ => s.preview.clone(),
-            };
+            let value = shown_value(s, reveal);
             let marks = format!(
                 "{}{}{}",
                 if s.is_live() { "!" } else { " " },
@@ -166,6 +163,11 @@ fn secret_rows(secrets: &[&Secret], group: Group, r: &Report, st: Style, reveal:
         }
     }
     out
+}
+
+/// The raw value when the user asked for it and it is still in the history.
+fn shown_value(s: &Secret, reveal: bool) -> &str {
+    s.value.as_deref().filter(|_| reveal).unwrap_or(&s.preview)
 }
 
 fn host_rows(hosts: &[&Host], r: &Report, st: Style) -> String {
@@ -228,13 +230,13 @@ fn open_steps(r: &Report, st: Style) -> String {
     format!("\nNext: {}.\n", steps.join(", then "))
 }
 
-pub fn secret_detail(s: &Secret, r: &Report, paths: &Paths, excerpt: &[ExcerptLine], st: Style) -> String {
+pub fn secret_detail(s: &Secret, r: &Report, paths: &Paths, excerpt: &[ExcerptLine], reveal: bool, st: Style) -> String {
     let mut out = String::new();
     let loc = &s.location;
     let _ = writeln!(out, "{}  {} {}", st.bold(&s.rule), s.severity.glyph(), s.severity.name());
     for (k, v) in [
         ("id", s.id.clone()),
-        ("value", s.preview.clone()),
+        ("value", shown_value(s, reveal).to_string()),
         ("agent", loc.agent.to_string()),
         (
             "repository",
@@ -242,6 +244,7 @@ pub fn secret_detail(s: &Secret, r: &Report, paths: &Paths, excerpt: &[ExcerptLi
         ),
         ("file", format!("{}:{}", paths.tilde(&loc.file), loc.line)),
         ("exposed", format!("{} ({}), in {}", time::ago(loc.day, r.today), time::format(loc.day), plural(s.files.len(), "file"))),
+        ("last seen", format!("{} ({})", time::ago(s.last_seen, r.today), time::format(s.last_seen))),
         ("validity", validity(s, r)),
         ("rotated", if s.rotation_confirmed() { "yes, confirmed by the provider".to_string() } else { yes_no(s.progress.rotated) }),
         ("masked", yes_no(s.progress.masked)),
@@ -307,6 +310,7 @@ mod tests {
             preview: "****".into(),
             value: None,
             location: Location { agent: Agent::Claude, file: PathBuf::from("a.jsonl"), line: 1, repo: Some(repo), branch: None, day: 0 },
+            last_seen: 0,
             files: BTreeSet::new(),
             occurrences: 1,
             new: false,

@@ -2,6 +2,7 @@
 //! fingerprints and redacted previews only: never a secret value.
 
 use crate::model::{Check, Location, Severity};
+use crate::time::Day;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,6 +47,9 @@ pub struct Masked {
     pub severity: Severity,
     pub preview: String,
     pub location: Location,
+    /// Absent in state files written before it was recorded.
+    #[serde(default)]
+    pub last_seen: Option<Day>,
     pub edits: Vec<Edit>,
     /// The backups were deleted (`egrix fix --forget`): there is no undo.
     #[serde(default)]

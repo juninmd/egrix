@@ -78,6 +78,8 @@ pub struct App {
     selected: [usize; 3],
     pub group: Group,
     pub filter: String,
+    /// Opened from the Summary: only this repository, matched by its exact name.
+    pub repo: Option<String>,
     /// The filter line has the keyboard.
     pub typing: bool,
     pub period: usize,
@@ -107,6 +109,7 @@ impl App {
             selected: [0; 3],
             group: Group::Repo,
             filter: String::new(),
+            repo: None,
             typing: false,
             period: 0,
             show_remote: false,
@@ -155,6 +158,10 @@ impl App {
         needle.is_empty() || fields.iter().any(|f| f.to_lowercase().contains(&needle))
     }
 
+    fn in_repo(&self, name: &str) -> bool {
+        self.repo.as_ref().is_none_or(|r| r == name)
+    }
+
     /// Indexes into `report.secrets`, in display order: grouped, worst first,
     /// false positives last.
     pub fn secrets(&self) -> Vec<usize> {
@@ -162,7 +169,8 @@ impl App {
             .filter(|&i| {
                 let s = &self.report.secrets[i];
                 let remote = repo_label(s.location.repo.as_ref(), true);
-                self.in_period(s.location.day)
+                self.in_period(s.last_seen)
+                    && self.in_repo(s.location.repo_name())
                     && self.matches(&[&s.rule, s.location.repo_name(), &remote, s.location.agent.name(), &s.preview, &s.id])
             })
             .collect();
@@ -178,13 +186,13 @@ impl App {
         (0..self.report.hosts.len())
             .filter(|&i| {
                 let h = &self.report.hosts[i];
-                self.in_period(h.last_seen) && self.matches(&[&h.host, &h.reason, h.repo_name()])
+                self.in_period(h.last_seen) && self.in_repo(h.repo_name()) && self.matches(&[&h.host, &h.reason, h.repo_name()])
             })
             .collect()
     }
 
     pub fn repos(&self) -> Vec<RepoRow> {
-        let secrets: Vec<&Secret> = self.report.secrets.iter().filter(|s| self.in_period(s.location.day)).collect();
+        let secrets: Vec<&Secret> = self.report.secrets.iter().filter(|s| self.in_period(s.last_seen)).collect();
         let hosts: Vec<&Host> = self.report.hosts.iter().filter(|h| self.in_period(h.last_seen)).collect();
         let mut names: Vec<&str> = Vec::new();
         for n in secrets
@@ -263,6 +271,14 @@ impl App {
         self.selected[self.tab as usize] = (self.cursor() as isize + delta).clamp(0, last) as usize;
     }
 
+    pub fn move_to_first(&mut self) {
+        self.selected[self.tab as usize] = 0;
+    }
+
+    pub fn move_to_last(&mut self) {
+        self.selected[self.tab as usize] = self.row_count().saturating_sub(1);
+    }
+
     fn reset_cursor(&mut self) {
         self.selected = [0; 3];
     }
@@ -282,12 +298,23 @@ impl App {
         self.reset_cursor();
     }
 
+    /// Whether the lists show less than everything in the period.
+    pub fn is_filtered(&self) -> bool {
+        self.repo.is_some() || !self.filter.is_empty()
+    }
+
+    pub fn clear_filters(&mut self) {
+        self.repo = None;
+        self.set_filter(String::new());
+    }
+
     /// Enter: drill into whatever is selected.
     pub fn open(&mut self) {
         match self.tab {
             Tab::Summary => {
-                if let Some(row) = self.repos().get(self.cursor()) {
-                    self.filter = row.name.clone();
+                if let Some(name) = self.repos().get(self.cursor()).map(|row| row.name.clone()) {
+                    self.repo = Some(name);
+                    self.filter.clear();
                     self.group = Group::Repo;
                     self.reset_cursor();
                     self.tab = Tab::Secrets;
@@ -374,10 +401,11 @@ impl App {
             return;
         }
         let files: HashSet<_> = targets.iter().flat_map(|s| s.files.iter()).collect();
-        let scope = if self.filter.is_empty() {
-            "No filter is active: this is the whole list.".to_string()
-        } else {
-            format!("Only what matches the filter \"{}\".", self.filter)
+        let scope = match (&self.repo, self.filter.as_str()) {
+            (None, "") => "No filter is active: this is the whole list.".to_string(),
+            (None, filter) => format!("Only what matches the filter \"{filter}\"."),
+            (Some(repo), "") => format!("Only the repository {repo}."),
+            (Some(repo), filter) => format!("Only the repository {repo}, matching the filter \"{filter}\"."),
         };
         let lines = vec![
             format!("Mask {} in {}?", plural(targets.len(), "secret"), plural(files.len(), "file")),
@@ -542,11 +570,11 @@ impl App {
     pub fn help(&mut self) {
         let rows = [
             ("1 2 3, tab", "switch screen"),
-            ("↑ ↓, j k", "move"),
-            ("enter", "Summary: open the repository's secrets. Elsewhere: show the transcript"),
+            ("↑ ↓, j k", "move; page up, page down, home and end jump"),
+            ("enter", "Summary: open the repository. Elsewhere: show the transcript"),
             ("/", "filter; esc clears it"),
             ("s", "period: all time, 30 days, 7 days"),
-            ("b", "accept everything listed as the baseline"),
+            ("b", "accept every current finding as the baseline"),
             ("u", "Summary: name or remote. Secrets: undo the mask on this one"),
             ("t", "Secrets: mark the credential as rotated"),
             ("m, M", "Secrets: mask this one, or everything in the list"),
@@ -559,5 +587,76 @@ impl App {
             ("q", "quit"),
         ];
         self.info("Keys", rows.iter().map(|(k, v)| format!("{k:<11} {v}")).collect());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hosts::HostLists;
+    use crate::model::{Agent, Location, Progress, Repo};
+    use crate::paths::Paths;
+    use crate::rules::RuleSet;
+
+    fn secret(repo: &str, day: time::Day, last_seen: time::Day) -> Secret {
+        let repo = Repo { name: repo.into(), path: format!("/src/{repo}"), remote: None };
+        Secret {
+            id: format!("{}-0123456789", repo.name),
+            rule: "rule".into(),
+            severity: Severity::High,
+            preview: "****".into(),
+            value: Some("value".into()),
+            location: Location { agent: Agent::Claude, file: "a.jsonl".into(), line: 1, repo: Some(repo), branch: None, day },
+            last_seen,
+            files: Default::default(),
+            occurrences: 1,
+            new: false,
+            progress: Progress::default(),
+            check: None,
+        }
+    }
+
+    fn app(dir: &std::path::Path, secrets: Vec<Secret>) -> App {
+        let env = Env {
+            paths: Paths { home: dir.to_path_buf(), config: dir.join("config"), data: dir.join("data") },
+            rules: RuleSet::bundled(),
+            hosts: HostLists::default(),
+            state: State::default(),
+        };
+        App::new(env, Report { today: 100, secrets, ..Report::default() })
+    }
+
+    #[test]
+    fn opening_a_repository_lists_only_that_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path(), vec![secret("shop", 90, 90), secret("shop-api", 90, 90)]);
+        app.open();
+        assert_eq!(app.secrets(), [0], "shop-api only contains the name");
+        app.ask_mask_all();
+        let Some(Modal::Confirm { lines, .. }) = &app.modal else { panic!("mask all asks first") };
+        assert!(lines[0].starts_with("Mask 1 secret") && lines[1].contains("shop"), "{lines:?}");
+        app.clear_filters();
+        assert_eq!(app.secrets().len(), 2);
+    }
+
+    #[test]
+    fn the_period_counts_the_last_sighting() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path(), vec![secret("shop", 10, 99), secret("old", 10, 10)]);
+        app.cycle_period();
+        app.cycle_period();
+        assert_eq!(app.secrets(), [0]);
+        assert_eq!(app.repos().len(), 1);
+    }
+
+    #[test]
+    fn first_and_last_jump_to_the_ends_of_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path(), (0..30).map(|i| secret(&format!("r{i}"), 90, 90)).collect());
+        app.go(Tab::Secrets);
+        app.move_to_last();
+        assert_eq!(app.cursor(), 29);
+        app.move_to_first();
+        assert_eq!(app.cursor(), 0);
     }
 }

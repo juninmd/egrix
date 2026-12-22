@@ -17,17 +17,21 @@ use std::path::{Path, PathBuf};
 pub fn template(agent: Hook) -> &'static str {
     match agent {
         Hook::Claude => include_str!("../assets/guard/claude-settings.json"),
+        Hook::Codex => include_str!("../assets/guard/codex-hooks.json"),
+        Hook::Gemini => include_str!("../assets/guard/gemini-settings.json"),
         Hook::Copilot => include_str!("../assets/guard/copilot-hooks.json"),
         Hook::Opencode => include_str!("../assets/guard/opencode-plugin.js"),
         Hook::Antigravity => include_str!("../assets/guard/antigravity-hooks.json"),
     }
 }
 
-pub const ALL: [Hook; 4] = [Hook::Claude, Hook::Copilot, Hook::Opencode, Hook::Antigravity];
+pub const ALL: [Hook; 6] = [Hook::Claude, Hook::Codex, Hook::Gemini, Hook::Copilot, Hook::Opencode, Hook::Antigravity];
 
 pub fn name(agent: Hook) -> &'static str {
     match agent {
         Hook::Claude => "claude",
+        Hook::Codex => "codex",
+        Hook::Gemini => "gemini",
         Hook::Copilot => "copilot",
         Hook::Opencode => "opencode",
         Hook::Antigravity => "antigravity",
@@ -49,6 +53,16 @@ fn target(agent: Hook, home: &Path) -> Target {
             file: at(&[".claude", "settings.json"]),
             agent_dir: at(&[".claude"]),
             events: &["UserPromptSubmit", "PreToolUse", "PostToolUse"],
+        },
+        Hook::Codex => Target {
+            file: at(&[".codex", "hooks.json"]),
+            agent_dir: at(&[".codex"]),
+            events: &["UserPromptSubmit", "PreToolUse", "PostToolUse"],
+        },
+        Hook::Gemini => Target {
+            file: at(&[".gemini", "settings.json"]),
+            agent_dir: at(&[".gemini"]),
+            events: &["BeforeAgent", "BeforeTool", "AfterTool"],
         },
         Hook::Copilot => Target {
             file: at(&[".copilot", "hooks", "egrix.json"]),
@@ -151,7 +165,7 @@ pub fn plan(agent: Hook, paths: &Paths) -> Result<Change> {
     let new = match agent {
         // Files of egrix's own: the whole file is the template.
         Hook::Copilot | Hook::Opencode => template(agent).to_string(),
-        Hook::Claude | Hook::Antigravity => {
+        Hook::Claude | Hook::Codex | Hook::Gemini | Hook::Antigravity => {
             let existing = match old.as_deref().map(str::trim) {
                 None | Some("") => Value::Object(Map::new()),
                 Some(text) => serde_json::from_str(text).with_context(|| {
@@ -163,16 +177,18 @@ pub fn plan(agent: Hook, paths: &Paths) -> Result<Change> {
                 })?,
             };
             let template: Value = serde_json::from_str(template(agent)).expect("bundled guard configs are valid JSON");
-            let merged = if agent == Hook::Claude { merge_claude(existing, &template)? } else { merge_antigravity(existing, &template)? };
+            let merged =
+                if agent == Hook::Antigravity { merge_antigravity(existing, &template)? } else { merge_settings(existing, &template)? };
             serde_json::to_string_pretty(&merged)? + "\n"
         }
     };
     Ok(Change { file: t.file, old, new })
 }
 
-/// Claude Code settings: add each hook event egrix needs that has no egrix
-/// command yet, and the `Read` deny rules that are missing. Nothing is removed.
-fn merge_claude(mut settings: Value, template: &Value) -> Result<Value> {
+/// Settings in the shape Claude Code, Codex and Gemini CLI share: add each hook
+/// event egrix needs that has no egrix command yet and, for Claude Code, the
+/// `Read` deny rules that are missing. Nothing is removed.
+fn merge_settings(mut settings: Value, template: &Value) -> Result<Value> {
     let Some(root) = settings.as_object_mut() else { bail!("the settings file is not a JSON object") };
     let hooks = root.entry("hooks").or_insert_with(|| Value::Object(Map::new()));
     let Some(hooks) = hooks.as_object_mut() else { bail!("`hooks` in the settings file is not an object") };
@@ -183,11 +199,12 @@ fn merge_claude(mut settings: Value, template: &Value) -> Result<Value> {
             list.extend(groups.as_array().into_iter().flatten().cloned());
         }
     }
+    let Some(rules) = template["permissions"]["deny"].as_array() else { return Ok(settings) };
     let permissions = root.entry("permissions").or_insert_with(|| Value::Object(Map::new()));
     let Some(permissions) = permissions.as_object_mut() else { bail!("`permissions` in the settings file is not an object") };
     let deny = permissions.entry("deny").or_insert_with(|| Value::Array(Vec::new()));
     let Some(deny) = deny.as_array_mut() else { bail!("`permissions.deny` in the settings file is not a list") };
-    for rule in template["permissions"]["deny"].as_array().into_iter().flatten() {
+    for rule in rules {
         if !deny.contains(rule) {
             deny.push(rule.clone());
         }
@@ -255,7 +272,7 @@ mod tests {
             "permissions": { "deny": ["Read(.env)", "Bash(rm -rf *)"] },
         });
         let template: Value = serde_json::from_str(template(Hook::Claude)).unwrap();
-        let merged = merge_claude(mine, &template).unwrap();
+        let merged = merge_settings(mine, &template).unwrap();
         assert_eq!(merged["model"], "opus");
         let pre = merged["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(pre.len(), 2, "the user's hook stays and egrix's is added");
@@ -264,7 +281,7 @@ mod tests {
         assert_eq!(deny.iter().filter(|r| *r == "Read(.env)").count(), 1, "no duplicate rules");
         assert!(deny.contains(&json!("Bash(rm -rf *)")));
 
-        let again = merge_claude(merged.clone(), &template).unwrap();
+        let again = merge_settings(merged.clone(), &template).unwrap();
         assert_eq!(again, merged, "installing twice changes nothing");
     }
 
@@ -332,7 +349,16 @@ mod tests {
         assert!(merged["my-hooks"]["enabled"].as_bool().unwrap());
         assert_eq!(status(Hook::Antigravity, &p).0, Status::On);
 
-        for agent in [Hook::Copilot, Hook::Opencode] {
+        // Gemini CLI keeps its hooks inside the user's settings.
+        let settings = dir.path().join(".gemini/settings.json");
+        std::fs::write(&settings, json!({ "theme": "Dracula" }).to_string()).unwrap();
+        apply(&plan(Hook::Gemini, &p).unwrap()).unwrap();
+        let merged: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(merged["theme"], "Dracula");
+        assert!(merged.get("permissions").is_none(), "only Claude Code has deny rules");
+        assert_eq!(status(Hook::Gemini, &p).0, Status::On);
+
+        for agent in [Hook::Copilot, Hook::Opencode, Hook::Codex] {
             apply(&plan(agent, &p).unwrap()).unwrap();
             assert_eq!(status(agent, &p).0, Status::On, "{agent:?}");
         }

@@ -22,7 +22,8 @@ skips the update check, so it stays fast on every prompt.
 
 Exit code: `0` whenever egrix answered, blocked or not (agents only read the
 JSON on a zero exit); `2` on an error such as input that is not JSON. Claude
-Code, Copilot CLI and Antigravity treat a failing `PreToolUse` hook as a deny.
+Code, Copilot CLI and Antigravity treat a failing `PreToolUse` hook as a deny;
+Codex and Gemini CLI treat exit `2` as a block.
 
 ## Install and check
 
@@ -34,6 +35,8 @@ egrix guard <agent> --install     # merge egrix's config into the user-wide file
 | Agent | File `--install` writes |
 | --- | --- |
 | Claude Code | `~/.claude/settings.json`: adds the missing egrix hook events and `Read` deny rules, keeps the rest |
+| Codex CLI | `~/.codex/hooks.json`: adds the missing egrix hook events, keeps the rest. Codex runs them only after you trust them with `/hooks` |
+| Gemini CLI | `~/.gemini/settings.json`: adds the missing egrix hook events, keeps the rest |
 | Copilot CLI | `~/.copilot/hooks/egrix.json` (a file of egrix's own) |
 | opencode | `~/.config/opencode/plugins/egrix-guard.js` (a file of egrix's own) |
 | Antigravity | `~/.gemini/config/hooks.json`: sets the `egrix-guard` block, keeps the other keys |
@@ -56,7 +59,9 @@ count. Restart the agent after installing.
 
 Shell commands are split into words, so `cat .env`, `source .env.local` and
 `curl -F f=@id_ed25519` are denied while `cp .env.example settings.txt` is not.
-Copying onto a protected name (`cp .env.example .env`) is denied too: the hook
+A trailing wildcard counts (`cat .env*`). JavaScript's `process.env` and
+`import.meta.env`, and `jq` field selectors such as `.data.key`, are not files
+and go through. Copying onto a protected name (`cp .env.example .env`) is denied too: the hook
 cannot tell a read from a write in a shell command.
 
 ## Claude Code
@@ -84,6 +89,34 @@ Merge the output into `~/.claude/settings.json` (every project) or
 Limits, from Claude Code's documentation: a blocked prompt can still be
 written to the local transcript and prompt history. Run `egrix scan` and
 `egrix fix` to find and mask it there, and rotate the credential.
+
+## Codex CLI
+
+```sh
+egrix guard codex --print-config   # ~/.codex/hooks.json, or .codex/hooks.json in a trusted project
+```
+
+Codex skips a hook until you review and trust it: open Codex, run `/hooks` and
+approve egrix's. `egrix guard --status` reads the file, so it cannot tell
+whether you did. Change the hook and Codex asks again.
+
+- `UserPromptSubmit`: answers `decision: "block"` on a credential.
+- `PreToolUse`: answers `permissionDecision: "deny"`. For `apply_patch`, only
+  the files named in the patch headers count, not the text being written.
+- `PostToolUse`: Codex cannot rewrite a tool's output, but the reason of a
+  `decision: "block"` replaces it, so egrix sends the redacted output there.
+
+## Gemini CLI
+
+```sh
+egrix guard gemini --print-config   # merge into ~/.gemini/settings.json
+```
+
+- `BeforeAgent`: answers `decision: "deny"`, which stops the turn and discards
+  the prompt, so it does not reach Gemini's history either.
+- `BeforeTool`: answers `decision: "deny"` for a credentials file.
+- `AfterTool`: answers `decision: "deny"` with the redacted output as the
+  reason, which Gemini gives the model in place of the result.
 
 ## GitHub Copilot CLI
 
@@ -172,6 +205,8 @@ Checked in December 2026:
 
 - Claude Code hooks reference: https://code.claude.com/docs/en/hooks
 - Claude Code permissions (`Read` deny rules): https://code.claude.com/docs/en/permissions
+- Codex hooks: https://learn.chatgpt.com/docs/hooks
+- Gemini CLI hooks reference: https://geminicli.com/docs/hooks/reference/
 - GitHub Copilot CLI hooks reference: https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-hooks-reference
 - GitHub Copilot CLI hooks tutorial: https://docs.github.com/en/copilot/tutorials/copilot-cli-hooks
 - opencode plugins (V1): https://opencode.ai/docs/plugins/ and the `@opencode-ai/plugin` type definitions

@@ -8,6 +8,7 @@
 //! the user to decide.
 
 use crate::model::Verdict;
+use crate::text::blank_separators;
 use anyhow::{Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -243,8 +244,9 @@ pub fn extract(line: &str) -> Vec<String> {
     if !line.contains("://") && !line.contains("git@") {
         return Vec::new();
     }
+    let line = blank_separators(line);
     let mut out: Vec<String> = Vec::new();
-    for caps in url_re().captures_iter(line) {
+    for caps in url_re().captures_iter(&line) {
         let Some(m) = caps.get(1).or_else(|| caps.get(2)).or_else(|| caps.get(3)) else { continue };
         let host = normalize(m.as_str());
         let plausible =
@@ -265,6 +267,11 @@ mod tests {
         assert_eq!(extract("curl https://user:tok3n@Api.Example.io/v1 and http://b.dev:8080/x"), ["api.example.io", "b.dev"]);
         assert_eq!(extract(r#"{"cmd":"wget https:\/\/transfer.sh\/abc"}"#), ["transfer.sh"]);
         assert_eq!(extract("git clone git@gitlab.com:org/repo.git"), ["gitlab.com"]);
+    }
+
+    #[test]
+    fn extracts_a_host_at_the_start_of_an_escaped_line() {
+        assert_eq!(extract(r#"{"o":"up:\nhttps://transfer.sh/x\ngit@b.dev:o/r"}"#), ["transfer.sh", "b.dev"]);
     }
 
     #[test]

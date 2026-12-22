@@ -26,6 +26,7 @@ src/
   guard.rs      resposta aos hooks dos agentes (`egrix guard`), puro sobre JSON
   guard_setup.rs  status e instalação da config de hook de cada agente (`--status`, `--install`)
   hosts.rs      extração de hosts e veredito (flagged / unknown / allowed)
+  text.rs       troca `\n` escapado e códigos de cor por espaços antes do matching, sem mudar offsets
   git.rs        diretório de trabalho -> repositório, lendo `.git/config` sem rodar git
   fix.rs        mascaramento (`[REDACTED:<id>]`) e undo
   context.rs    trecho legível do transcript, já redigido
@@ -44,7 +45,7 @@ docs/screenshots/           prints/GIFs do README e o script que os regenera
 ```
 
 Camadas, de fora para dentro: `cli`/`commands` e `tui` -> `report` -> `scan`
--> `guard`, `guard_setup`, `sources`, `git`, `rules`, `hosts`, `context`, `fix`, `verify` -> `model`, `state`,
+-> `guard`, `guard_setup`, `sources`, `git`, `rules`, `hosts`, `context`, `fix`, `verify` -> `text` -> `model`, `state`,
 `paths`, `time`. Uma camada não depende das que estão acima dela. O scan é uma
 função pura de arquivos para `Report`; toda saída, inclusive o dashboard,
 renderiza esse mesmo relatório.

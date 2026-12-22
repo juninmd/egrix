@@ -231,6 +231,8 @@ the configuration instead:
 
 ```sh
 egrix guard claude --print-config       # hooks + Read deny rules for settings.json
+egrix guard codex --print-config        # ~/.codex/hooks.json
+egrix guard gemini --print-config       # hooks for ~/.gemini/settings.json
 egrix guard copilot --print-config      # ~/.copilot/hooks/egrix.json
 egrix guard antigravity --print-config  # ~/.gemini/config/hooks.json or .agents/hooks.json
 egrix guard opencode --print-config > ~/.config/opencode/plugins/egrix-guard.js
@@ -239,6 +241,8 @@ egrix guard opencode --print-config > ~/.config/opencode/plugins/egrix-guard.js
 | Agent | Prompt with a secret | Tool reading a secrets file | Secret in tool output |
 | --- | --- | --- | --- |
 | Claude Code | blocked (`UserPromptSubmit`) | denied (`PreToolUse` + `Read` deny rules) | redacted (`PostToolUse`) |
+| Codex CLI | blocked (`UserPromptSubmit`) | denied (`PreToolUse`) | redacted (`PostToolUse`) |
+| Gemini CLI | blocked (`BeforeAgent`) | denied (`BeforeTool`) | redacted (`AfterTool`) |
 | GitHub Copilot CLI | redacted (`userPromptTransformed`) | denied (`preToolUse`) | redacted (`postToolUse`) |
 | opencode | redacted (`chat.message` plugin hook) | denied (`tool.execute.before`) | redacted (`tool.execute.after`) |
 | Antigravity (`agy`) | model call stopped (`PreInvocation`) | denied (`PreToolUse`) | redacted (`PostToolUse`) |
@@ -253,7 +257,7 @@ setup per agent and what each one can and cannot stop.
 | --- | --- |
 | Claude Code | `~/.claude/projects` |
 | Codex CLI | `~/.codex/sessions` |
-| Gemini CLI | `~/.gemini/tmp`, `~/.gemini/history` |
+| Gemini CLI | `~/.gemini/tmp` (sessions, saved chats and typed prompts), `~/.gemini/history` |
 | GitHub Copilot CLI | `~/.copilot/session-state`, `~/.copilot/logs` |
 | Antigravity | `~/.gemini/antigravity` |
 | opencode | `~/.local/share/opencode/storage` (JSON storage) |
@@ -327,6 +331,10 @@ pattern = '''acme_[A-Za-z0-9]{32}'''
 severity = "high"
 ```
 
+Optional fields: `capture` (the group that holds the secret), `min_entropy`, and
+`exclude`, a pattern for values that match but are not secret. The bundled AWS
+rules use it to skip the keys in AWS's documentation (`AKIAIOSFODNN7EXAMPLE`).
+
 Rules are read only from your own configuration directory, never from the
 repository being scanned, so a cloned project cannot switch detection off.
 
@@ -358,6 +366,7 @@ src/
   hosts.rs      host extraction and verdicts
   git.rs        working directory to repository, without running git
   fix.rs        masking and undo
+  text.rs       escaped line breaks and colors, blanked before matching
   context.rs    readable transcript excerpts, redacted
   state.rs      what you already know and did
   paths.rs      the only place that builds paths under HOME

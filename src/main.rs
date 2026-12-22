@@ -8,7 +8,7 @@
 //! - `report`: text, JSON and SARIF renderings of one `Report`.
 //! - `scan`: reads the transcripts and builds the `Report`.
 //! - `guard`: answers agent hooks live, with the same rules a scan uses.
-//! - `sources`, `git`, `rules`, `hosts`, `context`, `fix`: the pieces a scan
+//! - `sources`, `git`, `rules`, `hosts`, `text`, `context`, `fix`: the pieces a scan
 //!   and its follow-up actions are made of. Each is pure or owns one kind of
 //!   I/O, and none depends on the layers above.
 //! - `verify`: asks a credential's provider whether it still works, only when
@@ -30,6 +30,7 @@ mod rules;
 mod scan;
 mod sources;
 mod state;
+mod text;
 mod time;
 #[cfg(feature = "tui")]
 mod tui;
@@ -40,7 +41,20 @@ use clap::Parser;
 use cli::{Cli, Command, Filter, Output};
 use std::process::ExitCode;
 
+/// Rust ignores SIGPIPE, so `egrix secrets | head` ended in a panic once `head`
+/// closed the pipe. Restore the default: stop quietly, like other Unix tools.
+#[cfg(unix)]
+fn stop_on_closed_pipe() {
+    // SAFETY: called first thing in `main`, before any other thread exists, and
+    // it installs the system's own default action, not a handler.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
 fn main() -> ExitCode {
+    #[cfg(unix)]
+    stop_on_closed_pipe();
     let cli = Cli::parse();
     // A hook runs on every prompt and tool call: it must stay fast and quiet,
     // so it never starts the background update check.

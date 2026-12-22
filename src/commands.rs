@@ -23,7 +23,7 @@ const MAX_SHOWN: usize = 5;
 
 pub fn options(filter: &Filter) -> Result<Options> {
     let since = match &filter.since {
-        Some(span) => Some(time::parse_span(span).with_context(|| format!("`{span}` is not a period. Use 7d, 2w or 3m."))?),
+        Some(span) => Some(time::parse_span(span).with_context(|| format!("`{span}` is not a period. Use 7d, 2w or 3m; 0d is today."))?),
         None => None,
     };
     Ok(Options { agent: filter.agent, since, repo: filter.repo.clone() })
@@ -56,7 +56,7 @@ fn emit(report: &Report, output: &Output, text: impl FnOnce(Style) -> String) ->
 
 pub fn scan(filter: &Filter, output: &Output) -> Result<ExitCode> {
     let (_, report) = load(filter)?;
-    emit(&report, output, |st| report::text::summary(&report, st))
+    emit(&report, output, |st| report::text::summary(&report, output.reveal, st))
 }
 
 pub fn secrets(filter: &Filter, output: &Output, group: Group, show: Option<&str>) -> Result<ExitCode> {
@@ -66,7 +66,7 @@ pub fn secrets(filter: &Filter, output: &Output, group: Group, show: Option<&str
         let secret = find_secret(&report, id)?;
         let excerpt =
             context::excerpt(&secret.location.file, secret.location.line, &secret.preview, &env.rules, EXCERPT_RADIUS).unwrap_or_default();
-        print!("{}", report::text::secret_detail(secret, &report, &env.paths, &excerpt, Style::detect()));
+        print!("{}", report::text::secret_detail(secret, &report, &env.paths, &excerpt, output.reveal, Style::detect()));
         return Ok(ExitCode::SUCCESS);
     }
     emit(&report, output, |st| report::text::secrets(&report, group, output.reveal, st))
@@ -203,6 +203,9 @@ pub fn mark(id: &str, rotated: bool, ignored: bool, clear: bool) -> Result<ExitC
 }
 
 pub fn verify(id: Option<&str>, all: bool, filter: &Filter) -> Result<ExitCode> {
+    if id.is_none() && !all {
+        bail!("say what to check: `egrix verify <id>` (ids are in `egrix secrets`) or `egrix verify --all`");
+    }
     let (mut env, report) = load(filter)?;
     let checkable = |s: &&Secret| s.value.as_deref().is_some_and(|v| verify::provider(&s.rule, v).is_some());
     let (targets, skipped): (Vec<&Secret>, usize) = match id {
@@ -347,6 +350,9 @@ pub fn accept(state: &mut State, report: &Report) -> usize {
 }
 
 fn find_secret<'a>(report: &'a Report, id: &str) -> Result<&'a Secret> {
+    if id.is_empty() {
+        bail!("the secret id is empty. List them with `egrix secrets`.");
+    }
     let mut matches = report.secrets.iter().filter(|s| s.id.starts_with(id));
     match (matches.next(), matches.next()) {
         (Some(s), None) => Ok(s),
@@ -394,7 +400,7 @@ pub fn guard(agent: Option<Hook>, action: GuardAction, yes: bool) -> Result<Exit
         }
         (GuardAction::Install, Some(agent)) => return guard_install(agent, yes),
         (_, Some(agent)) => agent,
-        (_, None) => bail!("name the agent: claude, copilot, opencode or antigravity"),
+        (_, None) => bail!("name the agent: claude, codex, gemini, copilot, opencode or antigravity"),
     };
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input).context("cannot read the hook event from stdin")?;
@@ -454,5 +460,8 @@ fn guard_install(agent: Hook, yes: bool) -> Result<ExitCode> {
     }
     guard_setup::apply(&change)?;
     println!("Guard on for {name}. Check with `egrix guard --status`.");
+    if agent == Hook::Codex {
+        println!("Codex runs a new hook only after you trust it: open Codex and approve egrix's hooks with /hooks.");
+    }
     Ok(ExitCode::SUCCESS)
 }

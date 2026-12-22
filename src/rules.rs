@@ -2,6 +2,7 @@
 //! rule set is testable without touching the filesystem.
 
 use crate::model::Severity;
+use crate::text::blank_separators;
 use regex::{Regex, RegexSet};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -26,6 +27,7 @@ struct RuleSpec {
     capture: usize,
     #[serde(default)]
     min_entropy: f64,
+    exclude: Option<String>,
 }
 
 pub struct Rule {
@@ -35,6 +37,8 @@ pub struct Rule {
     re: Regex,
     capture: usize,
     min_entropy: f64,
+    /// Values that match but are no secret, such as a provider's documented example.
+    exclude: Option<Regex>,
     pub bundled: bool,
 }
 
@@ -99,6 +103,13 @@ impl RuleSet {
                 warnings.push(format!("rule `{}` skipped: no capture group {}", spec.id, spec.capture));
                 continue;
             }
+            let exclude = match spec.exclude.as_deref().map(Regex::new).transpose() {
+                Ok(exclude) => exclude,
+                Err(e) => {
+                    warnings.push(format!("rule `{}` skipped: invalid exclude ({e})", spec.id));
+                    continue;
+                }
+            };
             let rule = Rule {
                 id: spec.id.clone(),
                 severity: spec.severity,
@@ -106,6 +117,7 @@ impl RuleSet {
                 re,
                 capture: spec.capture,
                 min_entropy: spec.min_entropy,
+                exclude,
                 bundled: is_bundled,
             };
             match index.get(&spec.id) {
@@ -131,7 +143,22 @@ impl RuleSet {
     /// Every secret in one line. Rule order is priority: when two rules match
     /// the same value, the earlier (more specific) one keeps it.
     pub fn find<'a>(&self, line: &'a str) -> Vec<Hit<'a>> {
-        let matched = self.prefilter.as_ref().map(|set| set.matches(line));
+        self.search(line, &blank_separators(line), false)
+    }
+
+    /// Every value a rule matches, whatever egrix thinks of it now: excluded
+    /// examples and values read without blanking separators, as versions up to
+    /// 0.5.2 recorded them. For finding a value that was masked back then.
+    pub fn find_recorded<'a>(&self, line: &'a str) -> Vec<Hit<'a>> {
+        let mut hits = self.search(line, &blank_separators(line), true);
+        hits.extend(self.search(line, line, true));
+        hits
+    }
+
+    /// Match against `view`, which has the same byte offsets as `line`, and
+    /// return slices of `line`.
+    fn search<'a>(&self, line: &'a str, view: &str, keep_excluded: bool) -> Vec<Hit<'a>> {
+        let matched = self.prefilter.as_ref().map(|set| set.matches(view));
         if matched.as_ref().is_some_and(|m| !m.matched_any()) {
             return Vec::new();
         }
@@ -140,13 +167,16 @@ impl RuleSet {
             if matched.as_ref().is_some_and(|m| !m.matched(i)) {
                 continue;
             }
-            for caps in rule.re.captures_iter(line) {
+            for caps in rule.re.captures_iter(view) {
                 let Some(m) = caps.get(rule.capture) else { continue };
-                let value = m.as_str();
+                let value = &line[m.range()];
                 // An empty capture is not a secret. It would also make
                 // `fix::replace` loop forever, since an empty needle matches
                 // at every position without advancing.
                 if value.is_empty() || (rule.min_entropy > 0.0 && entropy(value) < rule.min_entropy) {
+                    continue;
+                }
+                if !keep_excluded && rule.exclude.as_ref().is_some_and(|x| x.is_match(value)) {
                     continue;
                 }
                 if !hits.iter().any(|h| h.value.contains(value) || value.contains(h.value)) {
@@ -253,6 +283,34 @@ mod tests {
         set.find(line).iter().map(|h| set.rule(h.rule).id.clone()).collect()
     }
 
+    /// Built at run time so this file never holds something that looks like a
+    /// live credential.
+    fn aws_key() -> String {
+        format!("AKIA{}", "Q7RZ2MTX4KWP9VBN")
+    }
+
+    #[test]
+    fn finds_a_secret_at_the_start_of_an_escaped_line() {
+        let set = RuleSet::bundled();
+        let key = aws_key();
+        for line in [
+            format!(r#"{{"content":"output:\n{key}\n"}}"#),
+            format!(r#"{{"content":"id\t{key}\tx"}}"#),
+            format!(r#"{{"content":"{{\"o\":\"a\\n{key}\"}}"}}"#),
+            format!(r#"{{"content":"\u001b[32m{key}\u001b[0m"}}"#),
+        ] {
+            assert_eq!(set.find(&line).iter().map(|h| h.value).collect::<Vec<_>>(), [key.as_str()], "{line}");
+        }
+    }
+
+    #[test]
+    fn documented_example_keys_are_not_secrets() {
+        let set = RuleSet::bundled();
+        assert!(set.find("aws_access_key_id = AKIAIOSFODNN7EXAMPLE").is_empty());
+        assert!(set.find("aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY").is_empty()); // gitleaks:allow
+        assert_eq!(set.find_recorded("key AKIAIOSFODNN7EXAMPLE").first().map(|h| h.value), Some("AKIAIOSFODNN7EXAMPLE"));
+    }
+
     #[test]
     fn bundled_rules_all_compile() {
         let set = RuleSet::bundled();
@@ -263,7 +321,7 @@ mod tests {
     #[test]
     fn finds_provider_keys_with_their_own_label() {
         let set = RuleSet::bundled();
-        assert_eq!(ids(&set, "key AKIAIOSFODNN7EXAMPLE here"), ["aws-access-key-id"]);
+        assert_eq!(ids(&set, &format!("key {} here", aws_key())), ["aws-access-key-id"]);
         let token = format!("gh{}_{}", "p", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
         assert_eq!(ids(&set, &format!("export GH_TOKEN={token}")), ["github-token"]);
         assert_eq!(ids(&set, "-----BEGIN RSA PRIVATE KEY-----"), ["private-key-block"]);
@@ -299,8 +357,9 @@ mod tests {
     #[test]
     fn redact_masks_every_secret_in_a_text() {
         let set = RuleSet::bundled();
-        let out = set.redact("one AKIAIOSFODNN7EXAMPLE\ntwo AKIAIOSFODNN7EXAMPLE");
-        assert!(!out.contains("AKIAIOSFODNN7EXAMPLE"));
+        let key = aws_key();
+        let out = set.redact(&format!("one {key}\ntwo {key}"));
+        assert!(!out.contains(&key));
         let pem = set.redact("a -----BEGIN RSA PRIVATE KEY-----\\nMIIbody\\n-----END RSA PRIVATE KEY----- b");
         assert_eq!(pem, "a [private key hidden] b");
     }

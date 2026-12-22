@@ -1,0 +1,13 @@
+{
+  "hooks": {
+    "BeforeAgent": [
+      { "hooks": [{ "name": "egrix-guard", "type": "command", "command": "egrix guard gemini", "timeout": 10000 }] }
+    ],
+    "BeforeTool": [
+      { "hooks": [{ "name": "egrix-guard", "type": "command", "command": "egrix guard gemini", "timeout": 10000 }] }
+    ],
+    "AfterTool": [
+      { "hooks": [{ "name": "egrix-guard", "type": "command", "command": "egrix guard gemini", "timeout": 10000 }] }
+    ]
+  }
+}
