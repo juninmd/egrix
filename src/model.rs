@@ -141,8 +141,9 @@ pub struct Secret {
     /// The raw value. Kept in memory for masking; serialized only on `--reveal`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
-    /// First place it was seen.
+    /// The earliest place it was seen.
     pub location: Location,
+    pub last_seen: Day,
     /// Every transcript file that contains it.
     pub files: BTreeSet<PathBuf>,
     pub occurrences: usize,
@@ -235,7 +236,7 @@ impl Report {
     /// Secrets seen in the last `days`; `None` means all time.
     pub fn secrets_since(&self, days: Option<i64>) -> impl Iterator<Item = &Secret> {
         let cutoff = days.map(|n| self.today - n);
-        self.secrets.iter().filter(move |s| cutoff.is_none_or(|c| s.location.day >= c))
+        self.secrets.iter().filter(move |s| cutoff.is_none_or(|c| s.last_seen >= c))
     }
     /// Hosts last seen in the last `days`; `None` means all time.
     pub fn hosts_since(&self, days: Option<i64>) -> impl Iterator<Item = &Host> {
@@ -273,6 +274,7 @@ mod tests {
             preview: "****".into(),
             value: None,
             location: location(day),
+            last_seen: day,
             files: BTreeSet::new(),
             occurrences: 1,
             new: false,

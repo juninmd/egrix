@@ -90,8 +90,7 @@ pub enum Command {
         after_help = "Exit codes: 0 nothing checked is still valid, 1 at least one credential is still valid, 2 error."
     )]
     Verify {
-        /// Secret id, or a unique prefix of it
-        #[arg(required_unless_present = "all")]
+        /// Secret id, or a unique prefix of it; or use --all
         id: Option<String>,
         /// Every open secret in the filter that has a check
         #[arg(long, conflicts_with = "id")]
@@ -178,7 +177,7 @@ pub struct Filter {
     /// Only this agent's history
     #[arg(long, value_enum)]
     pub agent: Option<Agent>,
-    /// Only the last period: 7d, 2w, 3m
+    /// Only the last period: 7d, 2w, 3m (0d is today, in UTC)
     #[arg(long, value_name = "SPAN")]
     pub since: Option<String>,
     /// Only repositories whose name or remote contains this
@@ -195,7 +194,7 @@ pub struct Output {
     #[arg(long)]
     pub sarif: bool,
     /// Print raw secret values instead of redacted previews
-    #[arg(long)]
+    #[arg(long, conflicts_with = "sarif")]
     pub reveal: bool,
 }
 

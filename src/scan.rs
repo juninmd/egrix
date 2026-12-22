@@ -115,6 +115,9 @@ impl Collector<'_> {
         if transcript.agent == Agent::Opencode {
             cursor.repo = self.opencode_repo(&content);
         }
+        if transcript.agent == Agent::Gemini {
+            cursor.repo = sources::gemini_project(&transcript.path).map(|dir| self.repos.resolve(&dir));
+        }
 
         for (index, line) in content.lines().enumerate() {
             self.advance(&mut cursor, line);
@@ -136,6 +139,11 @@ impl Collector<'_> {
                     Some(&i) => {
                         let s = &mut self.secrets[i];
                         s.occurrences += 1;
+                        s.last_seen = s.last_seen.max(cursor.day);
+                        // Files are read in name order, not time order.
+                        if cursor.day < s.location.day {
+                            s.location = location();
+                        }
                         s.files.insert(transcript.path.clone());
                     }
                     None => {
@@ -147,6 +155,7 @@ impl Collector<'_> {
                             preview: rules::preview(hit.value),
                             value: Some(hit.value.to_string()),
                             location: location(),
+                            last_seen: cursor.day,
                             files: BTreeSet::from([transcript.path.clone()]),
                             occurrences: 1,
                             new: false,
@@ -198,7 +207,9 @@ impl Collector<'_> {
         if let Some(cwd) = field("cwd") {
             cursor.repo = Some(self.repos.resolve(cwd));
         }
-        if let Some(branch) = field("gitBranch") {
+        // Codex names the branch under `payload.git`.
+        let codex_branch = || payload.and_then(|p| p.pointer("/git/branch")).and_then(|v| v.as_str());
+        if let Some(branch) = field("gitBranch").or_else(codex_branch) {
             cursor.branch = Some(branch.to_string());
         }
     }
@@ -218,7 +229,8 @@ impl Collector<'_> {
         // Masked secrets are gone from the transcripts; list them from state so
         // the user still sees what is waiting for a rotation.
         for (id, record) in &state.masked {
-            let in_scope = self.cutoff.is_none_or(|c| record.location.day >= c)
+            let last_seen = record.last_seen.unwrap_or(record.location.day);
+            let in_scope = self.cutoff.is_none_or(|c| last_seen >= c)
                 && self.repo_filter.as_ref().is_none_or(|f| record.location.repo.as_ref().is_some_and(|r| r.matches(f)));
             if self.secret_index.contains_key(id) || !in_scope {
                 continue;
@@ -230,6 +242,7 @@ impl Collector<'_> {
                 preview: record.preview.clone(),
                 value: None,
                 location: record.location.clone(),
+                last_seen,
                 files: record.edits.iter().map(|e| e.file.clone()).collect(),
                 occurrences: 0,
                 new: false,

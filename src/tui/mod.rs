@@ -106,12 +106,14 @@ fn on_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Up | KeyCode::Char('k') => app.move_by(-1),
         KeyCode::PageDown => app.move_by(10),
         KeyCode::PageUp => app.move_by(-10),
+        KeyCode::Home => app.move_to_first(),
+        KeyCode::End => app.move_to_last(),
         KeyCode::Enter => app.open(),
         KeyCode::Char('?') => app.help(),
         KeyCode::Char('s') => app.cycle_period(),
         KeyCode::Char('b') => app.accept_baseline()?,
         KeyCode::Char('/') if app.tab != Tab::Summary => app.typing = true,
-        KeyCode::Esc if !app.filter.is_empty() => app.set_filter(String::new()),
+        KeyCode::Esc if app.is_filtered() => app.clear_filters(),
         code => return on_tab_key(app, code),
     }
     Ok(())

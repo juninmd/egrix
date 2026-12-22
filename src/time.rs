@@ -60,7 +60,7 @@ pub fn ago(day: Day, today: Day) -> String {
     }
 }
 
-/// `7d`, `2w`, `3m` or a bare number of days.
+/// `7d`, `2w`, `3m` or a bare number of days. `0d` is today.
 pub fn parse_span(s: &str) -> Option<i64> {
     let s = s.trim();
     let (num, mult) = match s.chars().last()? {
@@ -69,7 +69,7 @@ pub fn parse_span(s: &str) -> Option<i64> {
         'm' => (&s[..s.len() - 1], 30),
         _ => (s, 1),
     };
-    num.parse::<i64>().ok().filter(|n| *n > 0).map(|n| n * mult)
+    num.parse::<i64>().ok().filter(|n| *n >= 0)?.checked_mul(mult)
 }
 
 #[cfg(test)]
@@ -92,7 +92,9 @@ mod tests {
         assert_eq!(parse_iso("not a date"), None);
         assert_eq!(parse_span("7d"), Some(7));
         assert_eq!(parse_span("2w"), Some(14));
-        assert_eq!(parse_span("0d"), None);
+        assert_eq!(parse_span("0d"), Some(0));
+        assert_eq!(parse_span("-1d"), None);
+        assert_eq!(parse_span("9223372036854775807w"), None);
         assert_eq!(ago(10, 12), "2 days ago");
     }
 }

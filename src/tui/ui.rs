@@ -84,7 +84,7 @@ pub fn draw_boot(frame: &mut Frame, done: usize, total: usize) {
 }
 
 pub fn draw(frame: &mut Frame, app: &App) {
-    let filter_rows = u16::from(app.typing || !app.filter.is_empty());
+    let filter_rows = u16::from(app.typing || app.is_filtered());
     let [header, body, filter, keys] =
         Layout::vertical([Constraint::Length(2), Constraint::Min(3), Constraint::Length(filter_rows), Constraint::Length(1)])
             .areas(frame.area());
@@ -99,10 +99,15 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if filter_rows > 0 {
         let cursor = if app.typing { "█" } else { "" };
         let hint = if app.typing { "  enter keeps it, esc clears it" } else { "  esc clears it" };
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![bold(" filter: ", WARN), plain(format!("{}{cursor}", app.filter)), dim(hint)])),
-            filter,
-        );
+        let mut spans = Vec::new();
+        if let Some(repo) = &app.repo {
+            spans.extend([bold(" repository: ", WARN), plain(repo.clone()), plain(" ")]);
+        }
+        if app.typing || !app.filter.is_empty() {
+            spans.extend([bold(" filter: ", WARN), plain(format!("{}{cursor}", app.filter))]);
+        }
+        spans.push(dim(hint));
+        frame.render_widget(Paragraph::new(Line::from(spans)), filter);
     }
     draw_keys(frame, app, keys);
     if let Some(modal) = &app.modal {
@@ -201,6 +206,26 @@ fn split(area: Rect) -> [Rect; 2] {
     }
 }
 
+/// How many rows `lines` take once wrapped to `width` columns.
+fn screen_rows(lines: &[Line], width: usize) -> usize {
+    lines.iter().map(|l| l.width().div_ceil(width.max(1)).max(1)).sum()
+}
+
+/// `path` cut into pieces of at most `room` characters, after a `/` or a `-`
+/// where there is one, so a long path does not break in the middle of a name.
+fn path_pieces(path: &str, room: usize) -> Vec<String> {
+    let room = room.max(1);
+    let mut rest: Vec<char> = path.chars().collect();
+    let mut out = Vec::new();
+    while rest.len() > room {
+        let at = |c: char| rest[..room].iter().rposition(|x| *x == c).filter(|i| *i > 1);
+        let cut = at('/').or_else(|| at('-')).map_or(room, |i| i + 1);
+        out.push(rest.drain(..cut).collect());
+    }
+    out.push(rest.into_iter().collect());
+    out
+}
+
 fn draw_summary(frame: &mut Frame, app: &App, area: Rect) {
     let r = &app.report;
     let secrets: Vec<&Secret> = app.secrets_in_period().collect();
@@ -275,11 +300,15 @@ fn draw_summary(frame: &mut Frame, app: &App, area: Rect) {
     });
 
     let inner = Rect { x: area.x + 1, y: area.y, width: area.width.saturating_sub(2), height: area.height };
+    let mut scroll = 0;
     if !rows.is_empty() {
         let i = first_row + app.cursor();
         lines[i] = std::mem::take(&mut lines[i]).patch_style(Style::default().add_modifier(Modifier::REVERSED));
+        // Keep the selected row in view, and the next step with the last one.
+        let last = if app.cursor() + 1 == rows.len() { lines.len() } else { i + 1 };
+        scroll = screen_rows(&lines[..last], inner.width as usize).saturating_sub(inner.height as usize);
     }
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((scroll as u16, 0)), inner);
 }
 
 fn draw_secrets(frame: &mut Frame, app: &App, area: Rect) {
@@ -363,18 +392,26 @@ fn draw_secrets(frame: &mut Frame, app: &App, area: Rect) {
                 dim(loc.branch.as_ref().map(|b| format!(" @ {b}")).unwrap_or_default()),
             ],
         ),
-        field("file", vec![plain(format!("{}:{}", app.env.paths.tilde(&loc.file), loc.line))]),
-        field(
-            "exposed",
-            vec![
-                plain(time::ago(loc.day, app.report.today)),
-                dim(format!(" ({})", time::format(loc.day))),
-                colored(if s.new { " new" } else { "" }, WARN),
-            ],
-        ),
-        field("id", vec![dim(s.id.clone())]),
-        Line::default(),
     ];
+    // The pane's border, padding and field name take 15 columns.
+    let path = format!("{}:{}", app.env.paths.tilde(&loc.file), loc.line);
+    let pieces = path_pieces(&path, (detail.width as usize).saturating_sub(15));
+    lines.extend(pieces.into_iter().enumerate().map(|(i, piece)| field(if i == 0 { "file" } else { "" }, vec![plain(piece)])));
+    lines.extend([field(
+        "exposed",
+        vec![
+            plain(time::ago(loc.day, app.report.today)),
+            dim(format!(" ({})", time::format(loc.day))),
+            colored(if s.new { " new" } else { "" }, WARN),
+        ],
+    )]);
+    if s.last_seen != loc.day {
+        lines.push(field(
+            "last seen",
+            vec![plain(time::ago(s.last_seen, app.report.today)), dim(format!(" ({})", time::format(s.last_seen)))],
+        ));
+    }
+    lines.extend([field("id", vec![dim(s.id.clone())]), Line::default()]);
     if s.progress.ignored {
         lines.push(Line::from(vec![dim("Marked as a false positive. "), colored("i", ACCENT), dim(" undoes it.")]));
     } else {
@@ -600,6 +637,17 @@ mod tests {
 
     fn text(spans: &[Span]) -> String {
         spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn a_long_path_breaks_after_a_separator() {
+        assert_eq!(path_pieces("~/a/b.jsonl:1", 40), ["~/a/b.jsonl:1"]);
+        assert_eq!(
+            path_pieces("~/.claude/projects/-code-shop/8c1f2a7e-4b1d.jsonl:12", 32),
+            ["~/.claude/projects/-code-shop/", "8c1f2a7e-4b1d.jsonl:12"]
+        );
+        assert_eq!(path_pieces("aaaaaa-bbbbbbbb", 8), ["aaaaaa-", "bbbbbbbb"]);
+        assert_eq!(path_pieces("abcdefghij", 4), ["abcd", "efgh", "ij"]);
     }
 
     #[test]

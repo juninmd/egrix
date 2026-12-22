@@ -14,6 +14,7 @@ use crate::model::Secret;
 use crate::paths::Paths;
 use crate::rules::{self, RuleSet};
 use crate::state::{self, Edit, Masked, State};
+use crate::text::blank_separators;
 use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Path, PathBuf};
 
@@ -75,6 +76,7 @@ pub fn mask(paths: &Paths, rules: &RuleSet, state: &mut State, secret: &Secret) 
                 severity: secret.severity,
                 preview: secret.preview.clone(),
                 location: secret.location.clone(),
+                last_seen: Some(secret.last_seen),
                 edits,
                 forgotten: false,
             },
@@ -211,7 +213,7 @@ pub fn unmask(rules: &RuleSet, state: &mut State, id: &str) -> Result<usize> {
 /// The exact text the marker replaced, recovered from the backup.
 fn original_text<'a>(rules: &RuleSet, backup: &'a str, id: &str) -> Option<&'a str> {
     for line in backup.lines() {
-        for hit in rules.find(line) {
+        for hit in rules.find_recorded(line) {
             if rules::fingerprint(&rules.rule(hit.rule).id, hit.value) == id {
                 let start = hit.value.as_ptr() as usize - backup.as_ptr() as usize;
                 return Some(&backup[start..rules::span_end(backup, start, hit.value)]);
@@ -229,14 +231,16 @@ fn replace(content: &str, value: &str, marker: &str) -> (String, usize) {
         return (content.to_string(), 0);
     }
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    // In a transcript the character before a value is often the `n` of an
+    // escaped line break, which is not part of a word.
+    let view = blank_separators(content);
     let mut out = String::with_capacity(content.len());
     let (mut cursor, mut count) = (0, 0);
     while let Some(found) = content[cursor..].find(value) {
         let start = cursor + found;
         let end = rules::span_end(content, start, value);
         let standalone = rules::is_pem_header(value)
-            || (content[..start].chars().next_back().is_none_or(|c| !is_ident(c))
-                && content[end..].chars().next().is_none_or(|c| !is_ident(c)));
+            || (view[..start].chars().next_back().is_none_or(|c| !is_ident(c)) && view[end..].chars().next().is_none_or(|c| !is_ident(c)));
         out.push_str(&content[cursor..start]);
         if standalone {
             out.push_str(marker);
@@ -279,6 +283,12 @@ mod tests {
     }
 
     #[test]
+    fn replaces_a_value_that_follows_an_escaped_line_break() {
+        let (out, n) = replace(r#"{"o":"a s3cretvalue\ns3cretvalue\tx"}"#, "s3cretvalue", "[X]");
+        assert_eq!((out.as_str(), n), (r#"{"o":"a [X]\n[X]\tx"}"#, 2));
+    }
+
+    #[test]
     fn unmask_keeps_the_record_when_a_transcript_cannot_be_read() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("blocked.jsonl");
@@ -296,6 +306,7 @@ mod tests {
                 severity: Severity::High,
                 preview: rules::preview(&value),
                 location: Location { agent: Agent::Claude, file: file.clone(), line: 1, repo: None, branch: None, day: 0 },
+                last_seen: None,
                 edits: vec![state::Edit { file, backup: backup.clone() }],
                 forgotten: false,
             },
@@ -323,6 +334,7 @@ mod tests {
                 severity: Severity::High,
                 preview: "****".into(),
                 location: Location { agent: Agent::Claude, file: file.clone(), line: 1, repo: None, branch: None, day: 0 },
+                last_seen: None,
                 edits: vec![state::Edit { file: file.clone(), backup }],
                 forgotten: false,
             },
@@ -370,6 +382,7 @@ mod tests {
             preview: rules::preview(value),
             value: Some(value.into()),
             location: Location { agent: Agent::Claude, file: good.clone(), line: 1, repo: None, branch: None, day: 0 },
+            last_seen: 0,
             files,
             occurrences: 1,
             new: false,

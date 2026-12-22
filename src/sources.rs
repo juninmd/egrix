@@ -14,8 +14,8 @@ const TEXT_EXTENSIONS: &[&str] = &["jsonl", "json", "ndjson", "log", "md", "txt"
 
 struct Root {
     dir: PathBuf,
-    /// When set, only files with these names are transcripts in this root.
-    only: Option<&'static [&'static str]>,
+    /// When set, only the files it accepts are transcripts in this root.
+    only: Option<fn(&Path) -> bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -25,17 +25,37 @@ pub struct Transcript {
 }
 
 fn roots(agent: Agent, home: &Path) -> Vec<Root> {
-    let root = |parts: &[&str], only| Root { dir: parts.iter().fold(home.to_path_buf(), |p, s| p.join(s)), only };
+    let root =
+        |parts: &[&str], only: Option<fn(&Path) -> bool>| Root { dir: parts.iter().fold(home.to_path_buf(), |p, s| p.join(s)), only };
     match agent {
         Agent::Claude => vec![root(&[".claude", "projects"], None)],
         Agent::Codex => vec![root(&[".codex", "sessions"], None)],
-        Agent::Gemini => vec![root(&[".gemini", "tmp"], Some(&["logs.json", "checkpoint.json"])), root(&[".gemini", "history"], None)],
+        Agent::Gemini => vec![root(&[".gemini", "tmp"], Some(is_gemini_transcript)), root(&[".gemini", "history"], None)],
         Agent::Copilot => vec![root(&[".copilot", "session-state"], None), root(&[".copilot", "logs"], None)],
         Agent::Antigravity => vec![root(&[".gemini", "antigravity"], None)],
         // One JSON file per message part; the text lives there. Session and
         // message files hold metadata only.
         Agent::Opencode => vec![root(&OPENCODE_STORAGE.iter().copied().chain(["part"]).collect::<Vec<_>>(), None)],
     }
+}
+
+/// What Gemini CLI keeps per project under `tmp`: the typed prompts
+/// (`logs.json`), saved chats (`checkpoint*.json`) and, since it saves every
+/// session on its own, `chats/**/*.json` or `.jsonl`.
+fn is_gemini_transcript(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let session = name.ends_with(".json") || name.ends_with(".jsonl");
+    name == "logs.json"
+        || (name.starts_with("checkpoint") && name.ends_with(".json"))
+        || (session && path.ancestors().skip(1).any(|dir| dir.file_name().is_some_and(|n| n == "chats")))
+}
+
+/// The directory a Gemini CLI transcript belongs to. The transcript does not
+/// say; a `.project_root` file in the project's folder does, in versions that
+/// write one.
+pub fn gemini_project(transcript: &Path) -> Option<String> {
+    let root = transcript.ancestors().skip(1).take(4).find_map(|dir| std::fs::read_to_string(dir.join(".project_root")).ok())?;
+    Some(root.trim().to_string()).filter(|r| !r.is_empty())
 }
 
 /// opencode's JSON storage, used before its SQLite database. The database is
@@ -73,7 +93,7 @@ pub fn discover(home: &Path, only: Option<Agent>) -> (Vec<Transcript>, usize) {
                 }
                 let path = entry.path();
                 let wanted = match root.only {
-                    Some(names) => path.file_name().and_then(|n| n.to_str()).is_some_and(|n| names.contains(&n)),
+                    Some(accepts) => accepts(path),
                     None => path
                         .extension()
                         .and_then(|e| e.to_str())

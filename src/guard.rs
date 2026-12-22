@@ -20,6 +20,10 @@ use serde_json::{json, Map, Value};
 pub enum Hook {
     /// Claude Code: `UserPromptSubmit`, `PreToolUse` and `PostToolUse` command hooks
     Claude,
+    /// Codex CLI: `UserPromptSubmit`, `PreToolUse` and `PostToolUse` command hooks
+    Codex,
+    /// Gemini CLI: `BeforeAgent`, `BeforeTool` and `AfterTool` command hooks
+    Gemini,
     /// GitHub Copilot CLI: `userPromptTransformed`, `userPromptSubmitted`, `preToolUse` and `postToolUse`
     Copilot,
     /// opencode, through the plugin printed by `--print-config`
@@ -55,6 +59,8 @@ pub struct Finding {
 pub fn answer(hook: Hook, event: &Value, rules: &RuleSet) -> Answer {
     match hook {
         Hook::Claude => claude(event, rules),
+        Hook::Codex => codex(event, rules),
+        Hook::Gemini => gemini(event, rules),
         Hook::Copilot => copilot(event, rules),
         Hook::Opencode => opencode(event, rules),
         Hook::Antigravity => antigravity(event, rules),
@@ -108,6 +114,86 @@ fn claude(event: &Value, rules: &RuleSet) -> Answer {
         }
         _ => Answer::none(),
     }
+}
+
+/// Codex CLI. The events are Claude Code's, the answers are not: it has no
+/// field that rewrites a tool's output, but the reason of a `PostToolUse`
+/// block replaces the result, so the redacted output travels there.
+fn codex(event: &Value, rules: &RuleSet) -> Answer {
+    match str_field(event, "hook_event_name") {
+        Some("UserPromptSubmit") => {
+            let found = findings(rules, str_field(event, "prompt").unwrap_or_default());
+            if found.is_empty() {
+                return Answer::none();
+            }
+            Answer::out(json!({ "decision": "block", "reason": prompt_message(&found) }))
+        }
+        Some("PreToolUse") => {
+            let input = event.get("tool_input");
+            let reason = match (str_field(event, "tool_name"), input.and_then(|i| str_field(i, "command"))) {
+                // The command is a patch: its body is text, only its headers name files.
+                (Some("apply_patch"), Some(patch)) => patch_denial(patch),
+                _ => input.and_then(denial),
+            };
+            match reason {
+                Some(reason) => Answer::out(json!({
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": reason,
+                    },
+                })),
+                None => Answer::none(),
+            }
+        }
+        Some("PostToolUse") => {
+            let Some(response) = event.get("tool_response") else { return Answer::none() };
+            match replaced_output(rules, response, str_field(event, "tool_name").unwrap_or("tool")) {
+                Some((reason, message)) => Answer::out(json!({ "decision": "block", "reason": reason, "systemMessage": message })),
+                None => Answer::none(),
+            }
+        }
+        _ => Answer::none(),
+    }
+}
+
+/// Gemini CLI. `deny` on `BeforeAgent` also drops the prompt from the history;
+/// on `AfterTool` its reason replaces the result the model reads.
+fn gemini(event: &Value, rules: &RuleSet) -> Answer {
+    match str_field(event, "hook_event_name") {
+        Some("BeforeAgent") => {
+            let found = findings(rules, str_field(event, "prompt").unwrap_or_default());
+            if found.is_empty() {
+                return Answer::out(json!({}));
+            }
+            Answer::out(json!({ "decision": "deny", "reason": prompt_message(&found) }))
+        }
+        Some("BeforeTool") => match event.get("tool_input").and_then(denial) {
+            Some(reason) => Answer::out(json!({ "decision": "deny", "reason": reason })),
+            None => Answer::out(json!({})),
+        },
+        Some("AfterTool") => {
+            // `returnDisplay` is only for the person; `llmContent` is what the model reads.
+            let response = event.get("tool_response").map(|r| r.get("llmContent").unwrap_or(r));
+            let tool = str_field(event, "tool_name").unwrap_or("tool");
+            match response.and_then(|r| replaced_output(rules, r, tool)) {
+                Some((reason, message)) => Answer::out(json!({ "decision": "deny", "reason": reason, "systemMessage": message })),
+                None => Answer::out(json!({})),
+            }
+        }
+        _ => Answer::out(json!({})),
+    }
+}
+
+/// For agents that swap a tool's result for a plain text: the redacted output
+/// with a note for the model, and the message for the person.
+fn replaced_output(rules: &RuleSet, response: &Value, tool: &str) -> Option<(String, String)> {
+    let (redacted, found) = redact_value(rules, response);
+    if found.is_empty() {
+        return None;
+    }
+    let output = redacted.as_str().map_or_else(|| redacted.to_string(), str::to_string);
+    Some((format!("{}\n\n{output}", model_note(&found)), output_message(&found, tool)))
 }
 
 /// Copilot CLI sends no event name, so the payload's fields say which hook
@@ -340,8 +426,10 @@ fn redacted_message(found: &[Finding]) -> String {
 
 /// Argument names that hold a file or directory, across agents: Claude
 /// (`file_path`, `path`, `notebook_path`), opencode (`filePath`), Copilot
-/// (`path`), Antigravity (`Path`, `AbsolutePath`, `TargetFile`).
-const PATH_KEYS: &[&str] = &["file_path", "filepath", "path", "paths", "notebook_path", "absolutepath", "targetfile", "file", "files"];
+/// (`path`), Antigravity (`Path`, `AbsolutePath`, `TargetFile`), Gemini
+/// (`file_path`, `absolute_path`, `include`).
+const PATH_KEYS: &[&str] =
+    &["file_path", "filepath", "path", "paths", "notebook_path", "absolutepath", "absolute_path", "include", "targetfile", "file", "files"];
 /// Argument names that hold a shell command line.
 const COMMAND_KEYS: &[&str] = &["command", "commandline", "cmd", "script"];
 
@@ -356,17 +444,48 @@ pub fn denial(args: &Value) -> Option<String> {
         let hit = if PATH_KEYS.contains(&key.as_str()) {
             sensitive_path(value).map(|why| (value.to_string(), why))
         } else if COMMAND_KEYS.contains(&key.as_str()) {
-            words(value).find_map(|w| sensitive_path(w).map(|why| (w.to_string(), why)))
+            command_denial(value)
         } else {
             None
         };
         if let Some((path, why)) = hit {
-            reason = Some(format!(
-                "egrix blocked access to `{path}`: {why}. Ask the user for the specific non-secret value you need instead of reading the file."
-            ));
+            reason = Some(denial_message(&path, why));
         }
     });
     reason
+}
+
+fn denial_message(path: &str, why: &str) -> String {
+    format!("egrix blocked access to `{path}`: {why}. Ask the user for the specific non-secret value you need instead of reading the file.")
+}
+
+/// The first word of a shell command that names a credentials file, and why.
+fn command_denial(command: &str) -> Option<(String, &'static str)> {
+    let program = |w: &str| w.rsplit('/').next().is_some_and(|p| ["jq", "yq", "gojq"].contains(&p));
+    let queries_json = words(command).any(program);
+    words(command)
+        .filter(|w| !is_js_env(w))
+        // `jq .key` and `jq .data.key` select a field, they do not open a file.
+        .filter(|w| !(queries_json && w.starts_with('.') && w.ends_with(".key") && !w.contains('/')))
+        .find_map(|w| sensitive_path(w).map(|why| (w.to_string(), why)))
+}
+
+/// `process.env` and its kin: a JavaScript expression in a `node -e` or a
+/// `grep`, not a file called `process.env`.
+fn is_js_env(word: &str) -> bool {
+    let expression = word.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+    ["process.env", "import.meta.env", "Deno.env", "Bun.env"]
+        .iter()
+        .any(|e| expression.strip_suffix(e).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
+}
+
+/// Why a Codex `apply_patch` should not run, from the files its headers name.
+fn patch_denial(patch: &str) -> Option<String> {
+    const HEADERS: [&str; 4] = ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "];
+    patch
+        .lines()
+        .filter_map(|line| HEADERS.iter().find_map(|h| line.trim_start().strip_prefix(h)))
+        .find_map(|path| sensitive_path(path.trim()).map(|why| denial_message(path.trim(), why)))
 }
 
 /// Calls `f(key, string)` for every string value under an object key,
@@ -413,7 +532,8 @@ const TEMPLATE_SUFFIXES: &[&str] = &["example", "sample", "template", "dist", "d
 pub fn sensitive_path(path: &str) -> Option<&'static str> {
     let norm = path.replace('\\', "/");
     let parts: Vec<&str> = norm.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
-    let name = parts.last()?.to_ascii_lowercase();
+    // `.env*` opens `.env` too, so a trailing wildcard does not hide the name.
+    let name = parts.last()?.trim_end_matches(['*', '?']).to_ascii_lowercase();
     let parent = |dir: &str| parts.len() >= 2 && parts[parts.len() - 2].eq_ignore_ascii_case(dir);
     let under = |dir: &str| parts[..parts.len() - 1].iter().any(|p| p.eq_ignore_ascii_case(dir));
 
@@ -513,6 +633,72 @@ mod tests {
         for cmd in ["npm test", "cp .env.example config.txt", "cat ~/.ssh/id_ed25519.pub", "grep -r env src"] {
             assert_eq!(answer(Hook::Claude, &bash(cmd), &rules()), Answer::none(), "{cmd}");
         }
+    }
+
+    #[test]
+    fn commands_that_only_look_like_credential_files_go_through() {
+        let bash = |c: &str| denial(&json!({ "command": c }));
+        for cmd in [
+            "node -e \"console.log(process.env)\"",
+            "node -e \"console.log({...process.env})\"",
+            "grep -rn import.meta.env src",
+            "jq .key a.json",
+            "curl -s x | /usr/bin/jq '.data.key'",
+        ] {
+            assert_eq!(bash(cmd), None, "{cmd}");
+        }
+        for cmd in
+            ["cat .env*", "cat .env?", "cat ~/.ssh/*", "cat .server.key", "jq . secrets.json", "cat prod.env", "jq . certs/server.key"]
+        {
+            assert!(bash(cmd).is_some(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn codex_blocks_prompts_denies_files_and_replaces_output() {
+        let run = |event: Value| answer(Hook::Codex, &event, &rules()).stdout;
+        let out = run(json!({ "hook_event_name": "UserPromptSubmit", "prompt": format!("use {}", token()) })).unwrap();
+        assert_eq!(out["decision"], "block");
+        assert!(!out.to_string().contains(&token()));
+        assert_eq!(run(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "hi" })), None);
+
+        let tool =
+            |name: &str, cmd: &str| run(json!({ "hook_event_name": "PreToolUse", "tool_name": name, "tool_input": { "command": cmd } }));
+        assert_eq!(tool("Bash", "cat .env").unwrap()["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(tool("Bash", "cargo test"), None);
+        assert_eq!(tool("apply_patch", "*** Begin Patch\n*** Update File: .gitignore\n+.env\n*** End Patch"), None);
+        assert!(tool("apply_patch", "*** Begin Patch\n*** Update File: app/.env\n+A=1\n*** End Patch").is_some());
+
+        let post = |response: Value| run(json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_response": response }));
+        let out = post(json!(format!("ok\n{}\n", token()))).unwrap();
+        assert_eq!(out["decision"], "block");
+        assert!(out["reason"].as_str().unwrap().ends_with("ok\n[REDACTED:github-token]\n"), "{out}");
+        assert!(!out.to_string().contains(&token()));
+        assert_eq!(post(json!({ "output": "ok" })), None);
+    }
+
+    #[test]
+    fn gemini_denies_prompts_and_files_and_replaces_output() {
+        let run = |event: Value| answer(Hook::Gemini, &event, &rules()).stdout.unwrap();
+        let out = run(json!({ "hook_event_name": "BeforeAgent", "prompt": format!("use {}", token()) }));
+        assert_eq!(out["decision"], "deny");
+        assert!(!out.to_string().contains(&token()));
+        assert_eq!(run(json!({ "hook_event_name": "BeforeAgent", "prompt": "hi" })), json!({}));
+
+        let tool = |input: Value| run(json!({ "hook_event_name": "BeforeTool", "tool_name": "t", "tool_input": input }));
+        assert_eq!(tool(json!({ "file_path": "/p/.env" }))["decision"], "deny");
+        assert_eq!(tool(json!({ "include": ["src/a.rs", "app/.env"] }))["decision"], "deny");
+        assert_eq!(tool(json!({ "command": "ls" })), json!({}));
+
+        let out = run(json!({
+            "hook_event_name": "AfterTool",
+            "tool_name": "run_shell_command",
+            "tool_response": { "llmContent": format!("Output: {}", token()), "returnDisplay": token() },
+        }));
+        assert_eq!(out["decision"], "deny");
+        assert!(out["reason"].as_str().unwrap().ends_with("Output: [REDACTED:github-token]"), "{out}");
+        assert!(!out.to_string().contains(&token()));
+        assert_eq!(run(json!({ "hook_event_name": "AfterTool", "tool_response": { "llmContent": "ok" } })), json!({}));
     }
 
     #[test]

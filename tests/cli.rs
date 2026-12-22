@@ -266,7 +266,7 @@ fn guard_uses_the_users_own_rules() {
 #[test]
 fn guard_prints_a_config_for_every_agent() {
     let home = tempfile::tempdir().unwrap();
-    for agent in ["claude", "copilot", "antigravity"] {
+    for agent in ["claude", "codex", "gemini", "copilot", "antigravity"] {
         let out = egrix(home.path(), &["guard", agent, "--print-config"]);
         let config: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
         assert!(config.to_string().contains(&format!("egrix guard {agent}")), "{agent}");
@@ -338,7 +338,7 @@ fn backups(home: &Path) -> Vec<String> {
 #[test]
 fn backups_drop_other_masked_values_and_forget_deletes_resolved_ones() {
     let home = home();
-    let aws = format!("AKIA{}", "IOSFODNN7EXAMPLE");
+    let aws = format!("AKIA{}", "Q7RZ2MTX4KWP9VBN");
     let file = home.path().join(".claude/projects/shop/s1.jsonl");
     let mut text = transcript(home.path());
     text.push_str(&format!("{{\"type\":\"user\",\"message\":{{\"content\":\"AWS_ACCESS_KEY_ID={aws}\"}}}}\n"));
@@ -430,4 +430,119 @@ fn transcripts_over_the_size_cap_are_counted_not_silently_dropped() {
     big.set_len(51 * 1024 * 1024).unwrap();
     let text = stdout(&egrix(home.path(), &["scan"]));
     assert!(text.contains("1 transcript over 50 MB not read"), "{text}");
+}
+
+/// One Claude transcript line in the `shop` repository of `home()`.
+fn shop_line(home: &Path, timestamp: &str, content: &str) -> String {
+    let cwd = home.join("work/shop").display().to_string().replace('\\', "/");
+    serde_json::json!({ "type": "user", "cwd": cwd, "timestamp": timestamp, "message": { "content": content } }).to_string() + "\n"
+}
+
+#[test]
+fn a_secret_and_a_host_that_start_a_line_are_found_and_masked() {
+    let home = home();
+    let file = home.path().join(".claude/projects/shop/s1.jsonl");
+    let text =
+        shop_line(home.path(), "2026-01-10T10:00:00Z", &format!("$ gh auth token\n{}\nhttps://file.io/x\ninline {}", token(), token()));
+    fs::write(&file, &text).unwrap();
+
+    let scan = stdout(&egrix(home.path(), &["scan"]));
+    assert!(scan.contains("github-token") && scan.contains("file.io"), "{scan}");
+    assert_eq!(egrix(home.path(), &["fix", "--yes"]).status.code(), Some(0));
+    assert!(!transcript(home.path()).contains(&token()), "both copies are masked");
+    assert_eq!(egrix(home.path(), &["fix", "--undo", "--yes"]).status.code(), Some(0));
+    assert_eq!(transcript(home.path()), text);
+}
+
+#[test]
+fn aws_documentation_keys_are_not_reported() {
+    let home = home();
+    let text = shop_line(home.path(), "2026-01-10T10:00:00Z", "the docs use AKIAIOSFODNN7EXAMPLE");
+    fs::write(home.path().join(".claude/projects/shop/s1.jsonl"), text).unwrap();
+    assert_eq!(egrix(home.path(), &["secrets"]).status.code(), Some(0));
+}
+
+#[test]
+fn a_secret_reports_its_first_and_last_sighting_whatever_the_file_order() {
+    let home = home();
+    let project = home.path().join(".claude/projects/shop");
+    fs::write(project.join("a.jsonl"), shop_line(home.path(), "2026-03-01T10:00:00Z", &token())).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&stdout(&egrix(home.path(), &["secrets", "--json"]))).unwrap();
+    let secret = &json["secrets"][0];
+    let days = |key: &serde_json::Value| key.as_i64().unwrap();
+    assert!(secret["location"]["file"].as_str().unwrap().ends_with("s1.jsonl"), "the January file, read second");
+    assert_eq!(days(&secret["last_seen"]) - days(&secret["location"]["day"]), 50);
+}
+
+#[test]
+fn reveal_is_honored_or_refused_never_ignored() {
+    let home = home();
+    assert!(stdout(&egrix(home.path(), &["scan", "--reveal"])).contains(&token()));
+    let id = secret_id(home.path());
+    assert!(!stdout(&egrix(home.path(), &["secrets", "--show", &id])).contains(&token()));
+    assert!(stdout(&egrix(home.path(), &["secrets", "--show", &id, "--reveal"])).contains(&token()));
+    assert_eq!(egrix(home.path(), &["scan", "--sarif", "--reveal"]).status.code(), Some(2));
+}
+
+#[test]
+fn since_zero_days_means_today() {
+    let home = home();
+    assert!(stdout(&egrix(home.path(), &["scan", "--since", "0d"])).contains("0 secrets open"));
+    let huge = egrix(home.path(), &["scan", "--since", "9223372036854775807w"]);
+    assert_eq!(huge.status.code(), Some(2), "a period that overflows is refused");
+}
+
+#[test]
+fn verify_without_a_target_mentions_all() {
+    let home = home();
+    let out = egrix(home.path(), &["verify"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("egrix verify --all"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_closed_pipe_ends_quietly() {
+    use std::process::Stdio;
+    let home = home();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_egrix"))
+        .args(["rules", "list"])
+        .env("HOME", home.path())
+        .env("EGRIX_NO_UPDATE", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+}
+
+#[test]
+fn reads_gemini_sessions_and_attributes_them_through_the_project_root() {
+    let home = home();
+    let repo = home.path().join("work/shop");
+    let project = home.path().join(".gemini/tmp/shop");
+    fs::create_dir_all(project.join("chats")).unwrap();
+    fs::write(project.join(".project_root"), repo.display().to_string()).unwrap();
+    let gemini = format!("ghp_{}", "K1l2M3n4O5p6Q7r8S9t0U1v2W3x4Y5z6A7b8");
+    let line = serde_json::json!({ "timestamp": "2026-12-01T10:00:00Z", "type": "user", "content": format!("use {gemini}") });
+    fs::write(project.join("chats/session-2026-12-01T10-00-abc.jsonl"), format!("{line}\n")).unwrap();
+    fs::write(project.join("settings.json"), "{}").unwrap();
+
+    let text = stdout(&egrix(home.path(), &["secrets", "--agent", "gemini"]));
+    assert!(text.contains("scanned 1 file from gemini"), "{text}");
+    assert!(text.contains("github.com/acme/shop") && text.contains("github-token"), "{text}");
+}
+
+#[test]
+fn guard_install_covers_codex_and_gemini() {
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir_all(home.path().join(".codex")).unwrap();
+    fs::create_dir_all(home.path().join(".gemini")).unwrap();
+    let codex = stdout(&egrix(home.path(), &["guard", "codex", "--install", "--yes"]));
+    assert!(codex.contains("/hooks"), "Codex skips a hook until it is trusted: {codex}");
+    egrix(home.path(), &["guard", "gemini", "--install", "--yes"]);
+    let status = stdout(&egrix(home.path(), &["guard", "--status"]));
+    assert!(status.contains("codex        on") && status.contains("gemini       on"), "{status}");
 }
