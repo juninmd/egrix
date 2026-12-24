@@ -91,6 +91,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Some(Command::Hosts { action }) => commands::hosts(&action),
         Some(Command::Rules { action }) => commands::rules(&action),
         Some(Command::Baseline { filter }) => commands::baseline(&filter),
+        Some(Command::Redact { file }) => commands::redact(file.as_deref()),
         Some(Command::Guard { agent, print_config, install, status, yes }) => {
             commands::guard(agent, commands::GuardAction::from_flags(print_config, install, status), yes)
         }

@@ -393,6 +393,29 @@ impl GuardAction {
     }
 }
 
+pub fn redact(file: Option<&Path>) -> Result<ExitCode> {
+    let paths = crate::paths::Paths::from_env()?;
+    let rules = RuleSet::load(&paths.rules_dir());
+    rules.warnings.iter().for_each(|w| eprintln!("egrix: warning: {w}"));
+    let input = match file {
+        Some(path) => std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?,
+        None => {
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input).context("cannot read from standard input")?;
+            input
+        }
+    };
+    let found = guard::findings(&rules, &input);
+    print!("{}", guard::redact(&rules, &input));
+    if !found.is_empty() {
+        let mut names: Vec<&str> = found.iter().map(|f| f.rule.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        eprintln!("egrix: redacted {} ({})", plural(found.len(), "credential"), names.join(", "));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 pub fn guard(agent: Option<Hook>, action: GuardAction, yes: bool) -> Result<ExitCode> {
     let agent = match (action, agent) {
         (GuardAction::Status, agent) => return guard_status(agent),
