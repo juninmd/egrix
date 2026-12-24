@@ -303,6 +303,29 @@ mod tests {
         }
     }
 
+    /// A quote inside a transcript is `\"`, or `\\\"` in JSON nested in JSON.
+    #[test]
+    fn finds_quoted_values_in_a_json_line() {
+        let set = RuleSet::bundled();
+        let (generic, aws) = ("q8Zx2LmN7pR4tVw9Kc3Jd6Hf", format!("Zk7QpLw3VbN8xTf2YdRm{}", "5HsJc9GuEa4WiKo6PnXq"));
+        for (text, rule, value) in [
+            (format!(r#"api_key = "{generic}""#), "generic-secret-assignment", generic),
+            (format!(r#"{{"client_secret": "{generic}"}}"#), "generic-secret-assignment", generic),
+            (format!(r#"AWS_SECRET_ACCESS_KEY="{aws}""#), "aws-secret-access-key", aws.as_str()),
+            (format!(r#"{{"SecretAccessKey": "{aws}"}}"#), "aws-secret-access-key", aws.as_str()),
+        ] {
+            let once = serde_json::to_string(&text).unwrap();
+            let twice = serde_json::to_string(&once).unwrap();
+            for line in [&text, &once, &twice] {
+                let hits = set.find(line);
+                assert_eq!(hits.iter().map(|h| h.value).collect::<Vec<_>>(), [value], "{line}");
+                assert_eq!(set.rule(hits[0].rule).id, rule);
+            }
+        }
+        // An empty value does not borrow the string after it.
+        assert!(set.find(&serde_json::to_string(&format!(r#"password = "" + "{generic}""#)).unwrap()).is_empty());
+    }
+
     #[test]
     fn documented_example_keys_are_not_secrets() {
         let set = RuleSet::bundled();

@@ -455,6 +455,24 @@ fn a_secret_and_a_host_that_start_a_line_are_found_and_masked() {
 }
 
 #[test]
+fn a_quoted_value_is_found_masked_and_restored() {
+    let home = home();
+    let value = format!("q8Zx2LmN7p{}", "R4tVw9Kc3Jd6Hf");
+    let text = shop_line(home.path(), "2026-01-10T10:00:00Z", &format!("cat .env\nDB_PASSWORD=\"{value}\"\nPORT=1"));
+    fs::write(home.path().join(".claude/projects/shop/s1.jsonl"), &text).unwrap();
+
+    let list = egrix(home.path(), &["secrets"]);
+    assert_eq!(list.status.code(), Some(1), "{}", stdout(&list));
+    assert!(!stdout(&list).contains(&value));
+    assert_eq!(egrix(home.path(), &["fix", "--yes"]).status.code(), Some(0));
+    let masked = transcript(home.path());
+    assert!(!masked.contains(&value));
+    assert!(serde_json::from_str::<serde_json::Value>(masked.trim_end()).is_ok(), "the line is still JSON: {masked}");
+    assert_eq!(egrix(home.path(), &["fix", "--undo", "--yes"]).status.code(), Some(0));
+    assert_eq!(transcript(home.path()), text);
+}
+
+#[test]
 fn aws_documentation_keys_are_not_reported() {
     let home = home();
     let text = shop_line(home.path(), "2026-01-10T10:00:00Z", "the docs use AKIAIOSFODNN7EXAMPLE");
