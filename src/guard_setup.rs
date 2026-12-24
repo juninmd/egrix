@@ -1,6 +1,7 @@
 //! Where each agent keeps the hook configuration that runs `egrix guard`:
-//! reading it to say whether the guard is on (`egrix guard --status`) and
-//! merging egrix's own configuration into it (`egrix guard <agent> --install`).
+//! reading it to say whether the guard is on (`egrix guard --status`),
+//! merging egrix's own configuration into it (`egrix guard <agent> --install`)
+//! and taking it out again (`egrix guard <agent> --uninstall`).
 //!
 //! The configurations come from `assets/guard/`, the same files
 //! `--print-config` prints. A merge only adds: other hooks and settings in the
@@ -145,12 +146,13 @@ fn has_event(json: &Value, event: &str) -> bool {
 pub struct Change {
     pub file: PathBuf,
     pub old: Option<String>,
-    pub new: String,
+    /// `None` deletes the file (one egrix owns as a whole).
+    pub new: Option<String>,
 }
 
 impl Change {
     pub fn is_noop(&self) -> bool {
-        self.old.as_deref() == Some(self.new.as_str())
+        self.old == self.new
     }
 }
 
@@ -182,7 +184,118 @@ pub fn plan(agent: Hook, paths: &Paths) -> Result<Change> {
             serde_json::to_string_pretty(&merged)? + "\n"
         }
     };
+    Ok(Change { file: t.file, old, new: Some(new) })
+}
+
+/// What uninstalling the guard for `agent` would change. Reads, never writes.
+/// Files egrix owns as a whole are deleted; merged files lose only egrix's
+/// hooks and deny rules, keeping every other setting and hook.
+pub fn plan_remove(agent: Hook, paths: &Paths) -> Result<Change> {
+    let t = target(agent, &paths.home);
+    let old = match std::fs::read_to_string(&t.file) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Change { file: t.file, old: None, new: None });
+        }
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", t.file.display())),
+    };
+    let text = old.as_deref().unwrap_or_default();
+    let new = match agent {
+        // Files of egrix's own: the whole file goes.
+        Hook::Copilot | Hook::Opencode => None,
+        Hook::Claude | Hook::Codex | Hook::Gemini | Hook::Antigravity => {
+            let mut json: Value = serde_json::from_str(text)
+                .with_context(|| format!("{} is not valid JSON, so egrix will not rewrite it", paths.tilde(&t.file)))?;
+            let changed = if agent == Hook::Antigravity {
+                json.as_object_mut().context("the hooks file is not a JSON object")?.remove("egrix-guard").is_some()
+            } else {
+                strip_settings(&mut json, agent)?
+            };
+            Some(if changed { serde_json::to_string_pretty(&json)? + "\n" } else { text.to_string() })
+        }
+    };
     Ok(Change { file: t.file, old, new })
+}
+
+/// Remove every hook that runs `egrix guard` and, for Claude Code, the deny
+/// rules egrix added. Returns whether anything changed.
+fn strip_settings(json: &mut Value, agent: Hook) -> Result<bool> {
+    let template: Value = serde_json::from_str(template(agent)).expect("bundled guard configs are valid JSON");
+    let Some(root) = json.as_object_mut() else { bail!("the settings file is not a JSON object") };
+    let mut changed = false;
+    if let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) {
+        let mut emptied = Vec::new();
+        for (event, groups) in hooks.iter_mut() {
+            let Some(list) = groups.as_array_mut() else { continue };
+            if strip_list(list) {
+                changed = true;
+                if list.is_empty() {
+                    emptied.push(event.clone());
+                }
+            }
+        }
+        for event in emptied {
+            hooks.remove(&event);
+        }
+    }
+    if let Some(rules) = template["permissions"]["deny"].as_array() {
+        let mut emptied = false;
+        if let Some(deny) = root.get_mut("permissions").and_then(|p| p.get_mut("deny")).and_then(Value::as_array_mut) {
+            let before = deny.len();
+            deny.retain(|rule| !rules.contains(rule));
+            if deny.len() != before {
+                changed = true;
+                emptied = deny.is_empty();
+            }
+        }
+        if emptied {
+            if let Some(permissions) = root.get_mut("permissions").and_then(Value::as_object_mut) {
+                permissions.remove("deny");
+                if permissions.is_empty() {
+                    root.remove("permissions");
+                }
+            }
+        }
+    }
+    if changed {
+        if root.get("hooks").and_then(Value::as_object).is_some_and(Map::is_empty) {
+            root.remove("hooks");
+        }
+        if root.get("permissions").and_then(Value::as_object).is_some_and(Map::is_empty) {
+            root.remove("permissions");
+        }
+    }
+    Ok(changed)
+}
+
+/// Whether an object is a hook (or a group holding hooks) that runs egrix.
+fn is_egrix_hook(hook: &Value) -> bool {
+    hook.get("command").and_then(Value::as_str).is_some_and(|c| c.contains("egrix guard")) || hook.to_string().contains("egrix guard")
+}
+
+/// Drop egrix's entries from one hook event list, and any group left empty.
+fn strip_list(list: &mut Vec<Value>) -> bool {
+    let mut changed = false;
+    let mut kept = Vec::with_capacity(list.len());
+    for mut group in std::mem::take(list) {
+        if let Some(hooks) = group.get_mut("hooks").and_then(Value::as_array_mut) {
+            let before = hooks.len();
+            hooks.retain(|h| !is_egrix_hook(h));
+            if hooks.len() != before {
+                changed = true;
+                if hooks.is_empty() {
+                    continue;
+                }
+            }
+            kept.push(group);
+        } else if is_egrix_hook(&group) {
+            changed = true;
+        } else {
+            kept.push(group);
+        }
+    }
+    *list = kept;
+    changed
 }
 
 /// Settings in the shape Claude Code, Codex and Gemini CLI share: add each hook
@@ -244,14 +357,18 @@ pub fn apply(change: &Change) -> Result<Option<PathBuf>> {
         }
         None => None,
     };
-    let mut tmp = change.file.clone().into_os_string();
-    tmp.push(".egrix-tmp");
-    let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, &change.new).with_context(|| format!("cannot write {}", tmp.display()))?;
-    if let Some(p) = permissions {
-        let _ = std::fs::set_permissions(&tmp, p);
+    if let Some(new) = &change.new {
+        let mut tmp = change.file.clone().into_os_string();
+        tmp.push(".egrix-tmp");
+        let tmp = PathBuf::from(tmp);
+        std::fs::write(&tmp, new).with_context(|| format!("cannot write {}", tmp.display()))?;
+        if let Some(p) = permissions {
+            let _ = std::fs::set_permissions(&tmp, p);
+        }
+        std::fs::rename(&tmp, &change.file).with_context(|| format!("cannot replace {}", change.file.display()))?;
+    } else if change.old.is_some() {
+        std::fs::remove_file(&change.file).with_context(|| format!("cannot remove {}", change.file.display()))?;
     }
-    std::fs::rename(&tmp, &change.file).with_context(|| format!("cannot replace {}", change.file.display()))?;
     Ok(backup)
 }
 
@@ -335,6 +452,72 @@ mod tests {
         std::fs::write(&file, "{ broken").unwrap();
         assert!(plan(Hook::Antigravity, &paths(dir.path())).is_err());
         assert!(matches!(status(Hook::Antigravity, &paths(dir.path())).0, Status::Unreadable(_)));
+    }
+
+    #[test]
+    fn remove_strips_only_egrixs_hooks_and_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        let settings = dir.path().join(".claude/settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let mine = json!({
+            "model": "opus",
+            "hooks": {
+                "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "my-linter" }] }],
+                "Stop": [{ "hooks": [{ "type": "command", "command": "notify" }] }],
+            },
+            "permissions": { "deny": ["Read(secrets.txt)"] },
+        });
+        std::fs::write(&settings, serde_json::to_string_pretty(&mine).unwrap()).unwrap();
+        let before = std::fs::read_to_string(&settings).unwrap();
+
+        let change = plan_remove(Hook::Claude, &p).unwrap();
+        assert!(change.is_noop(), "nothing to remove before installing");
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), before);
+
+        apply(&plan(Hook::Claude, &p).unwrap()).unwrap();
+        let change = plan_remove(Hook::Claude, &p).unwrap();
+        assert!(!change.is_noop());
+        apply(&change).unwrap();
+        assert_eq!(status(Hook::Claude, &p).0, Status::Off);
+
+        let removed: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(removed, mine, "only egrix's hooks and deny rules are removed");
+        assert!(dir.path().join(".claude/settings.json.egrix-bak").exists());
+        assert!(plan_remove(Hook::Claude, &p).unwrap().is_noop());
+    }
+
+    #[test]
+    fn remove_deletes_owned_files_and_keeps_the_antigravity_egrix_key_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        for agent in [Hook::Copilot, Hook::Opencode] {
+            apply(&plan(agent, &p).unwrap()).unwrap();
+            let change = plan_remove(agent, &p).unwrap();
+            assert_eq!(change.new, None);
+            apply(&change).unwrap();
+            assert!(!change.file.exists(), "{}", change.file.display());
+            assert!(plan_remove(agent, &p).unwrap().is_noop());
+        }
+
+        let file = dir.path().join(".gemini/config/hooks.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mine = json!({ "my-hooks": { "enabled": true } });
+        std::fs::write(&file, serde_json::to_string(&mine).unwrap()).unwrap();
+        apply(&plan(Hook::Antigravity, &p).unwrap()).unwrap();
+        apply(&plan_remove(Hook::Antigravity, &p).unwrap()).unwrap();
+        let left: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(left, mine);
+    }
+
+    #[test]
+    fn remove_never_rewrites_a_file_that_is_not_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".gemini/config/hooks.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{ broken").unwrap();
+        assert!(plan_remove(Hook::Antigravity, &paths(dir.path())).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ broken");
     }
 
     #[test]

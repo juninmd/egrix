@@ -147,11 +147,14 @@ pub enum Command {
         /// Merge that configuration into the agent's own user-wide config file, keeping a backup
         #[arg(long, conflicts_with = "status")]
         install: bool,
+        /// Remove egrix's hooks from that file, keeping a backup and everything else
+        #[arg(long, conflicts_with_all = ["print_config", "install", "status"])]
+        uninstall: bool,
         /// Say for which agents the guard is on (all of them, or the one named)
         #[arg(long)]
         status: bool,
-        /// Do not ask before installing
-        #[arg(long, short, requires = "install")]
+        /// Do not ask before changing the file
+        #[arg(long, short)]
         yes: bool,
     },
     /// Check for a newer egrix, or install it

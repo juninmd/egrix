@@ -30,7 +30,15 @@ Codex and Gemini CLI treat exit `2` as a block.
 ```sh
 egrix guard --status              # on, partial, off or not found, per agent
 egrix guard <agent> --install     # merge egrix's config into the user-wide file
+egrix guard <agent> --uninstall   # remove egrix's hooks and deny rules again
 ```
+
+`--uninstall` is the reverse of `--install`: it removes the hook entries that
+run `egrix guard` and, for Claude Code, the `Read` deny rules egrix added,
+keeping every other hook, rule and setting. It deletes the files egrix owns
+as a whole (`~/.copilot/hooks/egrix.json`, `~/.config/opencode/plugins/egrix-guard.js`).
+It asks first (or takes `--yes`), keeps the previous file as `<name>.egrix-bak`
+and never rewrites a file that is not valid JSON. Restart the agent after.
 
 | Agent | File `--install` writes |
 | --- | --- |
