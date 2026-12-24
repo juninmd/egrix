@@ -147,11 +147,14 @@ impl RuleSet {
     }
 
     /// Every value a rule matches, whatever egrix thinks of it now: excluded
-    /// examples and values read without blanking separators, as versions up to
-    /// 0.5.2 recorded them. For finding a value that was masked back then.
+    /// examples, values read without blanking separators, as versions up to
+    /// 0.5.2 recorded them, and values without the `-` or `=` they end in, as
+    /// versions up to 0.9.0 did. For finding a value that was masked back then.
     pub fn find_recorded<'a>(&self, line: &'a str) -> Vec<Hit<'a>> {
         let mut hits = self.search(line, &blank_separators(line), true);
         hits.extend(self.search(line, line, true));
+        let cut = |h: &Hit<'a>| Hit { rule: h.rule, value: h.value.trim_end_matches(['-', '=']) };
+        hits.extend(hits.iter().filter(|h| h.value.ends_with(['-', '='])).map(cut).collect::<Vec<_>>());
         hits
     }
 
@@ -316,6 +319,37 @@ mod tests {
         let set = RuleSet::bundled();
         assert!(set.warnings.is_empty(), "{:?}", set.warnings);
         assert!(set.rules().len() > 50);
+    }
+
+    /// One in 64 keys of a base64url alphabet ends in `-`, where `\b` never matches.
+    #[test]
+    fn finds_the_whole_value_when_it_ends_in_a_dash() {
+        let set = RuleSet::bundled();
+        let body = |n: usize| "a7Kx2QmZ9RtW4LpV".chars().cycle().take(n).collect::<String>();
+        for (id, value) in [
+            ("google-api-key", format!("AIza{}-", body(34))),
+            ("gcp-oauth-client-secret", format!("GOCSPX-{}-", body(27))),
+            ("gitlab-pat", format!("glpat-{}-", body(19))),
+            ("gitlab-runner-token", format!("GR1348941{}-", body(19))),
+            ("llm-api-key", format!("sk-ant-{}--", body(40))),
+            ("slack-token", format!("xoxb-{}-", body(30))),
+            ("telegram-bot-token", format!("123456789:{}-", body(34))),
+            ("sendgrid-key", format!("SG.{}.{}-", body(22), body(42))),
+            ("vault-service-token", format!("hvs.{}-", body(24))),
+            ("jwt", format!("eyJ{}.{}.{}-", body(16), body(16), body(20))),
+            ("grafana-cloud-token", format!("glc_{}==", body(40))),
+        ] {
+            for line in [value.clone(), format!("key={value}"), format!(r#"{{"o":"{value}\nnext"}}"#), format!("({value}) and {value}")] {
+                let hits = set.find(&line);
+                assert!(!hits.is_empty() && hits.iter().all(|h| h.value == value), "{id}: {line} -> {hits:?}");
+                assert_eq!(set.rule(hits[0].rule).id, id);
+            }
+            let cut = value.trim_end_matches(['-', '=']);
+            assert!(set.find_recorded(&value).iter().any(|h| h.value == cut), "{id}: undo needs the value older versions masked");
+        }
+        // A dash that follows a value of a known length is not part of it.
+        let key = format!("AIza{}", body(35));
+        assert_eq!(set.find(&format!("backup-{key}-old.json")).first().map(|h| h.value), Some(key.as_str()));
     }
 
     #[test]
