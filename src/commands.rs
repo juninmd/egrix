@@ -2,6 +2,7 @@
 //! and returns the process exit code; none of them contains scanning or
 //! matching logic of its own.
 
+use crate::baseline::Baseline;
 use crate::cli::{Filter, Group, HostsAction, Output, RulesAction};
 use crate::guard::{self, Hook};
 use crate::guard_setup::{self, Status};
@@ -21,20 +22,25 @@ const EXCERPT_RADIUS: usize = 3;
 /// Sightings printed by `egress --show`.
 const MAX_SHOWN: usize = 5;
 
-pub fn options(filter: &Filter) -> Result<Options> {
+pub fn options(filter: &Filter, baseline: Option<Baseline>) -> Result<Options> {
     let since = match &filter.since {
         Some(span) => Some(time::parse_span(span).with_context(|| format!("`{span}` is not a period. Use 7d, 2w or 3m; 0d is today."))?),
         None => None,
     };
-    Ok(Options { agent: filter.agent, since, repo: filter.repo.clone() })
+    Ok(Options { agent: filter.agent, since, repo: filter.repo.clone(), baseline })
 }
 
 fn load(filter: &Filter) -> Result<(Env, Report)> {
+    load_with_baseline(filter, None)
+}
+
+fn load_with_baseline(filter: &Filter, baseline: Option<&Path>) -> Result<(Env, Report)> {
     let env = Env::load()?;
     for warning in &env.rules.warnings {
         eprintln!("egrix: warning: {warning}");
     }
-    let report = scan::scan(&env, &options(filter)?);
+    let baseline = baseline.map(Baseline::load).transpose()?;
+    let report = scan::scan(&env, &options(filter, baseline)?);
     Ok((env, report))
 }
 
@@ -43,24 +49,26 @@ fn verdict(report: &Report) -> ExitCode {
 }
 
 /// Print in the format the flags ask for; `text` renders the default one.
-fn emit(report: &Report, output: &Output, text: impl FnOnce(Style) -> String) -> Result<ExitCode> {
+fn emit(report: &Report, output: &Output, text: impl FnOnce(Style) -> String, html: impl FnOnce() -> String) -> Result<ExitCode> {
     if output.json {
         println!("{}", report::json::render(report, output.reveal)?);
     } else if output.sarif {
         println!("{}", report::sarif::render(report)?);
+    } else if output.html {
+        print!("{}", html());
     } else {
         print!("{}", text(Style::detect()));
     }
     Ok(verdict(report))
 }
 
-pub fn scan(filter: &Filter, output: &Output) -> Result<ExitCode> {
-    let (_, report) = load(filter)?;
-    emit(&report, output, |st| report::text::summary(&report, output.reveal, st))
+pub fn scan(filter: &Filter, output: &Output, baseline: Option<&Path>) -> Result<ExitCode> {
+    let (_, report) = load_with_baseline(filter, baseline)?;
+    emit(&report, output, |st| report::text::summary(&report, output.reveal, st), || report::html::render(&report, false))
 }
 
-pub fn secrets(filter: &Filter, output: &Output, group: Group, show: Option<&str>) -> Result<ExitCode> {
-    let (env, mut report) = load(filter)?;
+pub fn secrets(filter: &Filter, output: &Output, group: Group, show: Option<&str>, baseline: Option<&Path>) -> Result<ExitCode> {
+    let (env, mut report) = load_with_baseline(filter, baseline)?;
     report.hosts.clear();
     if let Some(id) = show {
         let secret = find_secret(&report, id)?;
@@ -69,11 +77,11 @@ pub fn secrets(filter: &Filter, output: &Output, group: Group, show: Option<&str
         print!("{}", report::text::secret_detail(secret, &report, &env.paths, &excerpt, output.reveal, Style::detect()));
         return Ok(ExitCode::SUCCESS);
     }
-    emit(&report, output, |st| report::text::secrets(&report, group, output.reveal, st))
+    emit(&report, output, |st| report::text::secrets(&report, group, output.reveal, st), || report::html::render(&report, false))
 }
 
-pub fn egress(filter: &Filter, output: &Output, show: Option<&str>, all: bool) -> Result<ExitCode> {
-    let (env, mut report) = load(filter)?;
+pub fn egress(filter: &Filter, output: &Output, show: Option<&str>, all: bool, baseline: Option<&Path>) -> Result<ExitCode> {
+    let (env, mut report) = load_with_baseline(filter, baseline)?;
     report.secrets.clear();
     if let Some(name) = show {
         let name = hosts::normalize(name);
@@ -88,7 +96,7 @@ pub fn egress(filter: &Filter, output: &Output, show: Option<&str>, all: bool) -
         print!("{}", report::text::host_detail(host, &report, &env.paths, &excerpts, Style::detect()));
         return Ok(ExitCode::SUCCESS);
     }
-    emit(&report, output, |st| report::text::egress(&report, all, st))
+    emit(&report, output, |st| report::text::egress(&report, all, st), || report::html::render(&report, all))
 }
 
 pub fn fix(filter: &Filter, id: Option<&str>, undo: bool, yes: bool) -> Result<ExitCode> {
@@ -334,8 +342,16 @@ fn rules_test(env: &Env, file: &Path) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn baseline(filter: &Filter) -> Result<ExitCode> {
+pub fn baseline(filter: &Filter, export: Option<&Path>) -> Result<ExitCode> {
     let (mut env, report) = load(filter)?;
+    if let Some(path) = export {
+        let baseline = Baseline::from_report(&report);
+        let (secrets, hosts) = (baseline.secrets.len(), baseline.hosts.len());
+        baseline.save(path)?;
+        println!("Wrote {} and {} to {}.", plural(secrets, "secret"), plural(hosts, "flagged host"), path.display());
+        println!("Commit or share it, then pass `--baseline {}` to `egrix scan`, `secrets` or `egress`.", path.display());
+        return Ok(ExitCode::SUCCESS);
+    }
     let added = accept(&mut env.state, &report);
     env.save_state()?;
     println!("Baseline updated: {} accepted. Scans now fail only on new ones.", plural(added, "finding"));
@@ -389,6 +405,29 @@ impl GuardAction {
             _ => Self::Answer,
         }
     }
+}
+
+pub fn redact(file: Option<&Path>) -> Result<ExitCode> {
+    let paths = crate::paths::Paths::from_env()?;
+    let rules = RuleSet::load(&paths.rules_dir());
+    rules.warnings.iter().for_each(|w| eprintln!("egrix: warning: {w}"));
+    let input = match file {
+        Some(path) => std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?,
+        None => {
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input).context("cannot read from standard input")?;
+            input
+        }
+    };
+    let found = guard::findings(&rules, &input);
+    print!("{}", guard::redact(&rules, &input));
+    if !found.is_empty() {
+        let mut names: Vec<&str> = found.iter().map(|f| f.rule.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        eprintln!("egrix: redacted {} ({})", plural(found.len(), "credential"), names.join(", "));
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 pub fn guard(agent: Option<Hook>, action: GuardAction, yes: bool) -> Result<ExitCode> {

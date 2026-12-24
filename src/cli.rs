@@ -26,6 +26,8 @@ pub enum Command {
         filter: Filter,
         #[command(flatten)]
         output: Output,
+        #[command(flatten)]
+        baseline: BaselineArg,
     },
     /// List leaked credentials
     Secrets {
@@ -33,6 +35,8 @@ pub enum Command {
         filter: Filter,
         #[command(flatten)]
         output: Output,
+        #[command(flatten)]
+        baseline: BaselineArg,
         /// How to group the list
         #[arg(long, value_enum, default_value = "repo")]
         group: Group,
@@ -46,6 +50,8 @@ pub enum Command {
         filter: Filter,
         #[command(flatten)]
         output: Output,
+        #[command(flatten)]
+        baseline: BaselineArg,
         /// Show the transcript around each sighting of one host
         #[arg(long, value_name = "HOST", conflicts_with_all = ["json", "sarif"])]
         show: Option<String>,
@@ -108,10 +114,23 @@ pub enum Command {
         #[command(subcommand)]
         action: RulesAction,
     },
-    /// Accept the current findings, so only new ones fail a scan
+    /// Accept the current findings, or export them to a shared baseline file
     Baseline {
         #[command(flatten)]
         filter: Filter,
+        /// Write the current findings to this file to share or commit, leaving local state untouched
+        #[arg(long, value_name = "FILE")]
+        export: Option<PathBuf>,
+    },
+    /// Replace credentials in text with redaction markers, keeping the rest intact
+    #[command(
+        long_about = "Replace credentials in text with `[REDACTED:<rule>]`, keeping every other line intact.\n\nReads a file or standard input and writes the result to standard output, using the same bundled and user rules as `egrix scan` and `egrix guard`. The summary goes to standard error, so the output stays safe to pipe or redirect.",
+        after_help = "Exit codes: 0 the text was written, 2 error."
+    )]
+    Redact {
+        /// File to read; standard input when omitted
+        #[arg(value_name = "FILE")]
+        file: Option<PathBuf>,
     },
     /// Answer an AI agent's hook: block prompts that carry secrets and tool calls that read credential files
     #[command(
@@ -186,6 +205,13 @@ pub struct Filter {
 }
 
 #[derive(Args, Clone, Default)]
+pub struct BaselineArg {
+    /// Read accepted findings from a shared baseline file (see `egrix baseline --export`)
+    #[arg(long, value_name = "FILE")]
+    pub baseline: Option<PathBuf>,
+}
+
+#[derive(Args, Clone, Default)]
 pub struct Output {
     /// Machine-readable JSON
     #[arg(long, conflicts_with = "sarif")]
@@ -193,8 +219,11 @@ pub struct Output {
     /// SARIF 2.1.0, for code-scanning tools
     #[arg(long)]
     pub sarif: bool,
+    /// Self-contained HTML report to open or share (never includes raw values)
+    #[arg(long, conflicts_with_all = ["json", "sarif"])]
+    pub html: bool,
     /// Print raw secret values instead of redacted previews
-    #[arg(long, conflicts_with = "sarif")]
+    #[arg(long, conflicts_with_all = ["sarif", "html"])]
     pub reveal: bool,
 }
 

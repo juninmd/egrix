@@ -110,6 +110,74 @@ fn baseline_silences_known_findings_only() {
 }
 
 #[test]
+fn exported_baseline_is_portable_and_never_holds_the_secret() {
+    let first = home();
+    let file = first.path().join("shared-baseline.json");
+    let out = egrix(first.path(), &["baseline", "--export", file.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(stdout(&out).contains("Wrote 1 secret and 1 flagged host"), "{}", stdout(&out));
+
+    let raw = fs::read_to_string(&file).unwrap();
+    assert!(!raw.contains(&token()), "never stores a raw value: {raw}");
+    assert!(raw.contains("github-token") && raw.contains("transfer.sh"), "{raw}");
+    let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(json["version"], 1);
+
+    // Exporting does not accept anything locally.
+    assert_eq!(egrix(first.path(), &["scan"]).status.code(), Some(1));
+
+    let second = home();
+    let path = file.to_str().unwrap();
+    let scan = egrix(second.path(), &["scan", "--baseline", path]);
+    assert_eq!(scan.status.code(), Some(0), "{}; {}", stdout(&scan), String::from_utf8_lossy(&scan.stderr));
+    assert!(stdout(&scan).contains("1 secret open in 1 repo"), "{}", stdout(&scan));
+    assert!(!stdout(&scan).contains("new"), "{}", stdout(&scan));
+
+    let secrets = egrix(second.path(), &["secrets", "--baseline", path, "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&stdout(&secrets)).unwrap();
+    assert_eq!(json["secrets"][0]["new"], false);
+    let egress = egrix(second.path(), &["egress", "--baseline", path, "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&stdout(&egress)).unwrap();
+    assert!(json["hosts"].as_array().unwrap().iter().any(|h| h["host"] == "transfer.sh" && h["new"] == false));
+
+    // A finding not in the shared baseline still fails the scan.
+    let extra = second.path().join(".claude/projects/shop/s2.jsonl");
+    fs::write(extra, r#"{"type":"assistant","message":{"content":"curl https://pastebin.com/raw/x"}}"#).unwrap();
+    assert_eq!(egrix(second.path(), &["scan", "--baseline", path]).status.code(), Some(1));
+}
+
+#[test]
+fn invalid_or_missing_baseline_files_are_refused() {
+    let home = home();
+    let bad = home.path().join("bad.json");
+    fs::write(&bad, "not json").unwrap();
+    let out = egrix(home.path(), &["scan", "--baseline", bad.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not a valid egrix baseline"));
+
+    fs::write(&bad, r#"{"version":99,"secrets":[],"hosts":[]}"#).unwrap();
+    let out = egrix(home.path(), &["scan", "--baseline", bad.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("version 99"));
+
+    let missing = egrix(home.path(), &["scan", "--baseline", home.path().join("missing.json").to_str().unwrap()]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("cannot read baseline"));
+}
+
+#[test]
+fn baseline_export_respects_filters() {
+    let home = home();
+    let file = home.path().join("only-codex.json");
+    let out = egrix(home.path(), &["baseline", "--export", file.to_str().unwrap(), "--agent", "codex"]);
+    assert_eq!(out.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(json["secrets"].as_array().unwrap().is_empty());
+    assert!(json["hosts"].as_array().unwrap().is_empty());
+    assert!(stdout(&egrix(home.path(), &["scan", "--baseline", file.to_str().unwrap()])).contains("1 new"));
+}
+
+#[test]
 fn allowing_a_host_changes_its_verdict() {
     let home = home();
     assert_eq!(egrix(home.path(), &["hosts", "allow", "transfer.sh"]).status.code(), Some(0));

@@ -1,6 +1,7 @@
 //! The scan: read every transcript once, collect secrets and hosts, attach
 //! what the user already decided. Produces a [`Report`]; prints nothing.
 
+use crate::baseline::Baseline;
 use crate::fix;
 use crate::git::RepoResolver;
 use crate::hosts::{self, HostLists};
@@ -52,6 +53,8 @@ pub struct Options {
     pub since: Option<i64>,
     /// Only findings whose repository name or remote contains this.
     pub repo: Option<String>,
+    /// Findings already accepted in a shared, portable baseline file.
+    pub baseline: Option<Baseline>,
 }
 
 pub fn scan(env: &Env, opts: &Options) -> Report {
@@ -70,6 +73,8 @@ pub fn scan_with(env: &Env, opts: &Options, progress: &mut dyn FnMut(usize, usiz
         env,
         cutoff: opts.since.map(|n| today - n),
         repo_filter: opts.repo.as_deref().map(str::to_lowercase),
+        baseline_secrets: opts.baseline.as_ref().map(Baseline::secret_ids).unwrap_or_default(),
+        baseline_hosts: opts.baseline.as_ref().map(Baseline::host_names).unwrap_or_default(),
         repos: RepoResolver::default(),
         secrets: Vec::new(),
         secret_index: HashMap::new(),
@@ -91,6 +96,8 @@ struct Collector<'a> {
     env: &'a Env,
     cutoff: Option<Day>,
     repo_filter: Option<String>,
+    baseline_secrets: BTreeSet<String>,
+    baseline_hosts: BTreeSet<String>,
     repos: RepoResolver,
     secrets: Vec<Secret>,
     secret_index: HashMap<String, usize>,
@@ -222,7 +229,7 @@ impl Collector<'_> {
     fn finish(mut self, today: Day) -> (Vec<Secret>, Vec<Host>) {
         let state = &self.env.state;
         for s in &mut self.secrets {
-            s.new = !state.known.contains(&s.id);
+            s.new = !state.known.contains(&s.id) && !self.baseline_secrets.contains(&s.id);
             s.progress = Progress { rotated: state.rotated.contains(&s.id), masked: false, ignored: state.ignored.contains(&s.id) };
             s.check = state.checks.get(&s.id).cloned();
         }
@@ -270,7 +277,7 @@ impl Collector<'_> {
                 locations.truncate(MAX_HOST_LOCATIONS);
                 let (verdict, reason) = self.env.hosts.verdict(&host);
                 Host {
-                    new: verdict == Verdict::Flagged && !state.known_hosts.contains(&host),
+                    new: verdict == Verdict::Flagged && !state.known_hosts.contains(&host) && !self.baseline_hosts.contains(&host),
                     last_seen: locations.first().map_or(today, |l| l.day),
                     host,
                     verdict,
