@@ -1,6 +1,7 @@
 //! Turning a [`Report`](crate::model::Report) into output. One module per
-//! format; all three read the same report, so they cannot disagree.
+//! format; all four read the same report, so they cannot disagree.
 
+pub mod html;
 pub mod json;
 pub mod sarif;
 pub mod text;

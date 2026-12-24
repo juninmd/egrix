@@ -5,7 +5,7 @@
 //!
 //! - `cli`, `commands`: the command line and one function per command.
 //! - `tui`: the dashboard. It calls the same core as the commands.
-//! - `report`: text, JSON and SARIF renderings of one `Report`.
+//! - `report`: text, HTML, JSON and SARIF renderings of one `Report`.
 //! - `scan`: reads the transcripts and builds the `Report`.
 //! - `guard`: answers agent hooks live, with the same rules a scan uses.
 //! - `sources`, `git`, `rules`, `hosts`, `text`, `context`, `fix`: the pieces a scan

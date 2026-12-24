@@ -193,8 +193,11 @@ pub struct Output {
     /// SARIF 2.1.0, for code-scanning tools
     #[arg(long)]
     pub sarif: bool,
+    /// Self-contained HTML report to open or share (never includes raw values)
+    #[arg(long, conflicts_with_all = ["json", "sarif"])]
+    pub html: bool,
     /// Print raw secret values instead of redacted previews
-    #[arg(long, conflicts_with = "sarif")]
+    #[arg(long, conflicts_with_all = ["sarif", "html"])]
     pub reveal: bool,
 }
 
