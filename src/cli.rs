@@ -113,6 +113,16 @@ pub enum Command {
         #[command(flatten)]
         filter: Filter,
     },
+    /// Replace credentials in text with redaction markers, keeping the rest intact
+    #[command(
+        long_about = "Replace credentials in text with `[REDACTED:<rule>]`, keeping every other line intact.\n\nReads a file or standard input and writes the result to standard output, using the same bundled and user rules as `egrix scan` and `egrix guard`. The summary goes to standard error, so the output stays safe to pipe or redirect.",
+        after_help = "Exit codes: 0 the text was written, 2 error."
+    )]
+    Redact {
+        /// File to read; standard input when omitted
+        #[arg(value_name = "FILE")]
+        file: Option<PathBuf>,
+    },
     /// Answer an AI agent's hook: block prompts that carry secrets and tool calls that read credential files
     #[command(
         long_about = "Answer an AI agent's hook: block prompts that carry secrets and tool calls that read credential files.\n\nReads the hook's JSON event on stdin and prints the agent's own decision format on stdout. Run it from the agent's hook configuration; `--print-config` prints one to start from.",
