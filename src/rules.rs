@@ -306,6 +306,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn documented_example_keys_are_not_secrets() {
+        let set = RuleSet::bundled();
+        assert!(set.find("aws_access_key_id = AKIAIOSFODNN7EXAMPLE").is_empty());
+        assert!(set.find("aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY").is_empty()); // gitleaks:allow
+        assert_eq!(set.find_recorded("key AKIAIOSFODNN7EXAMPLE").first().map(|h| h.value), Some("AKIAIOSFODNN7EXAMPLE"));
+    }
+
+    #[test]
+    fn bundled_rules_all_compile() {
+        let set = RuleSet::bundled();
+        assert!(set.warnings.is_empty(), "{:?}", set.warnings);
+        assert!(set.rules().len() > 50);
+    }
+
     /// One in 64 keys of a base64url alphabet ends in `-`, where `\b` never matches.
     #[test]
     fn finds_the_whole_value_when_it_ends_in_a_dash() {
@@ -335,21 +350,6 @@ mod tests {
         // A dash that follows a value of a known length is not part of it.
         let key = format!("AIza{}", body(35));
         assert_eq!(set.find(&format!("backup-{key}-old.json")).first().map(|h| h.value), Some(key.as_str()));
-    }
-
-    #[test]
-    fn documented_example_keys_are_not_secrets() {
-        let set = RuleSet::bundled();
-        assert!(set.find("aws_access_key_id = AKIAIOSFODNN7EXAMPLE").is_empty());
-        assert!(set.find("aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY").is_empty()); // gitleaks:allow
-        assert_eq!(set.find_recorded("key AKIAIOSFODNN7EXAMPLE").first().map(|h| h.value), Some("AKIAIOSFODNN7EXAMPLE"));
-    }
-
-    #[test]
-    fn bundled_rules_all_compile() {
-        let set = RuleSet::bundled();
-        assert!(set.warnings.is_empty(), "{:?}", set.warnings);
-        assert!(set.rules().len() > 50);
     }
 
     #[test]
