@@ -80,6 +80,7 @@ egrix            # dashboard in a terminal, plain summary when piped
 egrix scan       # summary: secrets and hosts, grouped by repository
 egrix secrets    # the credentials, with where and when each one leaked
 egrix egress     # the hosts, worst first
+egrix redact     # clean text on stdin before you paste it somewhere
 ```
 
 A leaked credential takes two steps to fix, and egrix tracks both:
@@ -150,9 +151,9 @@ it will touch before doing anything.
 
 ## How it looks
 
-Captured from a build after v0.4.1 (provider answers, guard status and backup counts on the Summary) against a synthetic `HOME` with fake credentials; see
-[`docs/screenshots`](docs/screenshots) for the fixture and the script that
-regenerates them.
+Captured from v0.9.0 against a synthetic `HOME` with fake credentials; see
+[`docs/screenshots`](https://github.com/juninmd/egrix/tree/main/docs/screenshots)
+for the fixture and the script that regenerates them.
 
 **A tour.** Summary, a repository's secrets, the transcript around a leak,
 the outside hosts, then the period switch.
@@ -183,6 +184,31 @@ repository, remote, rule or agent.
 <p align="center">
   <img src="https://raw.githubusercontent.com/juninmd/egrix/main/docs/screenshots/dashboard-summary-7-days.png" alt="Summary for the last 7 days" width="49%">
   <img src="https://raw.githubusercontent.com/juninmd/egrix/main/docs/screenshots/dashboard-secrets-resolved.png" alt="A credential rotated and masked, shown as resolved" width="49%">
+</p>
+
+## Share it without the secrets
+
+`--html` writes the whole report as one file that opens offline in any browser.
+Values stay redacted, so it can go to a teammate or an auditor:
+
+```sh
+egrix scan --html > egrix-report.html
+```
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/juninmd/egrix/main/docs/screenshots/html-report.png" alt="The HTML report: 6 open secrets, 6 flagged hosts and a table of findings with redacted values" width="100%">
+</p>
+
+`egrix redact` runs the same rules over any text, such as a log you are about to
+paste into an issue. Everything else is kept byte for byte, and the count goes
+to standard error. See [docs/redact.md](https://github.com/juninmd/egrix/blob/main/docs/redact.md).
+
+```sh
+egrix redact < debug.log > debug.safe.log
+```
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/juninmd/egrix/main/docs/screenshots/redact.png" alt="egrix redact replacing a Stripe key and a GitHub token with [REDACTED] markers" width="100%">
 </p>
 
 ## Scripts, CI and agents
@@ -357,33 +383,23 @@ and previews, never values.
 
 ## Design
 
-```
-src/
-  main.rs       entry: dashboard in a terminal, summary otherwise
-  cli.rs        arguments only
-  commands.rs   one function per command
-  scan.rs       transcripts in, Report out
-  sources.rs    where each agent keeps its history
-  rules.rs      secret rules and matching
-  guard.rs      live answers to agent hooks
-  guard_setup.rs  guard --status and --install for each agent's hook config
-  hosts.rs      host extraction and verdicts
-  git.rs        working directory to repository, without running git
-  fix.rs        masking and undo
-  text.rs       escaped line breaks and colors, blanked before matching
-  context.rs    readable transcript excerpts, redacted
-  state.rs      what you already know and did
-  paths.rs      the only place that builds paths under HOME
-  time.rs       UTC day numbers without a date dependency
-  verify.rs     opt-in check with the credential's provider
-  update.rs     daily update check and SHA-256 verified install
-  model.rs      the data everything else shares
-  report/       text, JSON, SARIF
-  tui/          app (state), ui (drawing), mod (keys)
+```mermaid
+flowchart LR
+  T["Agent transcripts<br/>sources.rs"] --> S["scan.rs"]
+  R["secrets.toml + your rules<br/>rules.rs"] --> S
+  H["hosts.toml<br/>hosts.rs"] --> S
+  B["state.json or --baseline<br/>state.rs, baseline.rs"] --> S
+  S --> P(["Report"])
+  P --> D["Dashboard<br/>tui/"]
+  P --> O["Text, JSON, SARIF, HTML<br/>report/"]
+  P --> F["Mask and undo<br/>fix.rs"]
+  R --> G["egrix guard<br/>guard.rs"]
+  R --> X["egrix redact"]
 ```
 
 The scan is a pure function from files to a `Report`. Every output, the
-dashboard included, renders that same report.
+dashboard included, renders that same report. The module map is in
+[AGENTS.md](https://github.com/juninmd/egrix/blob/main/AGENTS.md).
 
 ## Limits
 
@@ -398,10 +414,12 @@ dashboard included, renders that same report.
 ## Development
 
 ```sh
-cargo fmt --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-cargo clippy --all-targets --no-default-features --locked -- -D warnings
+cargo run -- scan                                  # run it on your own history
+cargo test --locked                                # unit and end-to-end tests
+cargo fmt --check                                  # formatting, as CI checks it
+cargo clippy --all-targets --locked -- -D warnings # lints, warnings fail
+cargo clippy --all-targets --no-default-features --locked -- -D warnings  # the build without the dashboard
+docs/screenshots/capture/capture.sh                # regenerate the pictures above
 ```
 
 ## Releasing

@@ -1,12 +1,11 @@
 # Dashboard screenshots
 
-Captured on Linux from a release build after v0.4.1, in a 128x34
-pseudo-terminal rendered by xterm.js in headless Chromium. `capture/` holds
-everything that made them, so they can be regenerated whenever the dashboard
-changes:
+Captured on Linux on 2026-12-24 from v0.9.0, in a 128x34 pseudo-terminal
+rendered by xterm.js in headless Chromium. `capture/` holds everything that made
+them, so they can be regenerated whenever the dashboard changes:
 
 ```sh
-docs/screenshots/capture/capture.sh   # needs cargo, python3, node, ffmpeg, Playwright
+docs/screenshots/capture/capture.sh   # needs cargo, python3, node, ffmpeg, Playwright, JetBrains Mono
 ```
 
 The transcripts behind them live in a throwaway `HOME` built by
@@ -36,3 +35,5 @@ shown through egrix's own redacted preview.
 | `dashboard-help.png` | The key map |
 | `dashboard-secrets-resolved.png` | A credential rotated and masked: resolved |
 | `dashboard-after-resolve.png` | Summary after resolving it: 5 open secrets |
+| `html-report.png` | `egrix scan --html`, opened from disk |
+| `redact.png` | `egrix redact` cleaning two commands before they are shared |

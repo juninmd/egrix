@@ -1,5 +1,5 @@
 // What capture.mjs records, in order. Scenes that change state come last.
-export default async function ({ key, shot, gif, launch, sleep }) {
+export default async function ({ key, shot, gif, launch, sleep, run, report }) {
   // Still screenshots.
   await launch();
   await shot("dashboard-summary");
@@ -12,6 +12,10 @@ export default async function ({ key, shot, gif, launch, sleep }) {
   key("esc"); await sleep(400);
   key("3"); await shot("dashboard-egress");
   key("?"); await shot("dashboard-help");
+
+  // The same findings outside the dashboard.
+  await report("html-report");
+  await run("redact", "grep -hoE '(export|git push)[^\"]*' .codex/sessions/2026/12/01/*.jsonl | egrix redact");
 
   // GIF 1: a tour of the three screens.
   await launch();
