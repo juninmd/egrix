@@ -522,6 +522,52 @@ fn a_secret_and_a_host_that_start_a_line_are_found_and_masked() {
     assert_eq!(transcript(home.path()), text);
 }
 
+const KEY_KIND: &str = "RSA PRIVATE KEY";
+
+/// A key in shape only: the body is a repeated word.
+fn private_key(word: &str) -> String {
+    let body = word.repeat(16);
+    format!("-----BEGIN {KEY_KIND}-----\n{body}\n{body}\n-----END {KEY_KIND}-----")
+}
+
+#[test]
+fn a_second_private_key_is_new_after_a_baseline() {
+    let home = home();
+    let project = home.path().join(".claude/projects/shop");
+    fs::write(project.join("s1.jsonl"), shop_line(home.path(), "2026-01-10T10:00:00Z", &private_key("Aa1b"))).unwrap();
+    egrix(home.path(), &["baseline"]);
+    assert_eq!(egrix(home.path(), &["secrets"]).status.code(), Some(0));
+
+    fs::write(project.join("s2.jsonl"), shop_line(home.path(), "2026-01-11T10:00:00Z", &private_key("Zz9y"))).unwrap();
+    assert_eq!(egrix(home.path(), &["secrets"]).status.code(), Some(1), "a different key is a new finding");
+}
+
+#[test]
+fn undo_puts_each_private_key_back_and_a_mention_swallows_nothing() {
+    let home = home();
+    let file = home.path().join(".claude/projects/shop/s1.jsonl");
+    let numbered: String = private_key("Aa1b").lines().enumerate().map(|(i, l)| format!("{:6}\t{l}\n", i + 1)).collect();
+    let text: String = [
+        format!("grep '-----BEGIN {KEY_KIND}-----' src"),
+        "an unrelated message".to_string(),
+        private_key("Aa1b"),
+        numbered,
+        private_key("Zz9y"),
+        format!("-----END {KEY_KIND}-----"),
+    ]
+    .iter()
+    .map(|content| shop_line(home.path(), "2026-01-10T10:00:00Z", content))
+    .collect();
+    fs::write(&file, &text).unwrap();
+
+    assert_eq!(egrix(home.path(), &["fix", "--yes"]).status.code(), Some(0));
+    let masked = transcript(home.path());
+    assert!(!masked.contains("Aa1b") && !masked.contains("Zz9y"), "{masked}");
+    assert!(masked.contains("an unrelated message") && masked.lines().count() == 6, "{masked}");
+    assert_eq!(egrix(home.path(), &["fix", "--undo", "--yes"]).status.code(), Some(0));
+    assert_eq!(transcript(home.path()), text);
+}
+
 #[test]
 fn aws_documentation_keys_are_not_reported() {
     let home = home();
