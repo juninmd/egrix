@@ -43,11 +43,13 @@ fn verdict(report: &Report) -> ExitCode {
 }
 
 /// Print in the format the flags ask for; `text` renders the default one.
-fn emit(report: &Report, output: &Output, text: impl FnOnce(Style) -> String) -> Result<ExitCode> {
+fn emit(report: &Report, output: &Output, text: impl FnOnce(Style) -> String, html: impl FnOnce() -> String) -> Result<ExitCode> {
     if output.json {
         println!("{}", report::json::render(report, output.reveal)?);
     } else if output.sarif {
         println!("{}", report::sarif::render(report)?);
+    } else if output.html {
+        print!("{}", html());
     } else {
         print!("{}", text(Style::detect()));
     }
@@ -56,7 +58,7 @@ fn emit(report: &Report, output: &Output, text: impl FnOnce(Style) -> String) ->
 
 pub fn scan(filter: &Filter, output: &Output) -> Result<ExitCode> {
     let (_, report) = load(filter)?;
-    emit(&report, output, |st| report::text::summary(&report, output.reveal, st))
+    emit(&report, output, |st| report::text::summary(&report, output.reveal, st), || report::html::render(&report, false))
 }
 
 pub fn secrets(filter: &Filter, output: &Output, group: Group, show: Option<&str>) -> Result<ExitCode> {
@@ -69,7 +71,7 @@ pub fn secrets(filter: &Filter, output: &Output, group: Group, show: Option<&str
         print!("{}", report::text::secret_detail(secret, &report, &env.paths, &excerpt, output.reveal, Style::detect()));
         return Ok(ExitCode::SUCCESS);
     }
-    emit(&report, output, |st| report::text::secrets(&report, group, output.reveal, st))
+    emit(&report, output, |st| report::text::secrets(&report, group, output.reveal, st), || report::html::render(&report, false))
 }
 
 pub fn egress(filter: &Filter, output: &Output, show: Option<&str>, all: bool) -> Result<ExitCode> {
@@ -88,7 +90,7 @@ pub fn egress(filter: &Filter, output: &Output, show: Option<&str>, all: bool) -
         print!("{}", report::text::host_detail(host, &report, &env.paths, &excerpts, Style::detect()));
         return Ok(ExitCode::SUCCESS);
     }
-    emit(&report, output, |st| report::text::egress(&report, all, st))
+    emit(&report, output, |st| report::text::egress(&report, all, st), || report::html::render(&report, all))
 }
 
 pub fn fix(filter: &Filter, id: Option<&str>, undo: bool, yes: bool) -> Result<ExitCode> {
