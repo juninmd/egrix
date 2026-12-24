@@ -26,6 +26,8 @@ pub enum Command {
         filter: Filter,
         #[command(flatten)]
         output: Output,
+        #[command(flatten)]
+        baseline: BaselineArg,
     },
     /// List leaked credentials
     Secrets {
@@ -33,6 +35,8 @@ pub enum Command {
         filter: Filter,
         #[command(flatten)]
         output: Output,
+        #[command(flatten)]
+        baseline: BaselineArg,
         /// How to group the list
         #[arg(long, value_enum, default_value = "repo")]
         group: Group,
@@ -46,6 +50,8 @@ pub enum Command {
         filter: Filter,
         #[command(flatten)]
         output: Output,
+        #[command(flatten)]
+        baseline: BaselineArg,
         /// Show the transcript around each sighting of one host
         #[arg(long, value_name = "HOST", conflicts_with_all = ["json", "sarif"])]
         show: Option<String>,
@@ -108,10 +114,13 @@ pub enum Command {
         #[command(subcommand)]
         action: RulesAction,
     },
-    /// Accept the current findings, so only new ones fail a scan
+    /// Accept the current findings, or export them to a shared baseline file
     Baseline {
         #[command(flatten)]
         filter: Filter,
+        /// Write the current findings to this file to share or commit, leaving local state untouched
+        #[arg(long, value_name = "FILE")]
+        export: Option<PathBuf>,
     },
     /// Replace credentials in text with redaction markers, keeping the rest intact
     #[command(
@@ -193,6 +202,13 @@ pub struct Filter {
     /// Only repositories whose name or remote contains this
     #[arg(long, value_name = "NAME")]
     pub repo: Option<String>,
+}
+
+#[derive(Args, Clone, Default)]
+pub struct BaselineArg {
+    /// Read accepted findings from a shared baseline file (see `egrix baseline --export`)
+    #[arg(long, value_name = "FILE")]
+    pub baseline: Option<PathBuf>,
 }
 
 #[derive(Args, Clone, Default)]
