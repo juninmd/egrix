@@ -6,6 +6,7 @@ use crate::text::blank_separators;
 use regex::{Regex, RegexSet};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -162,14 +163,14 @@ impl RuleSet {
         if matched.as_ref().is_some_and(|m| !m.matched_any()) {
             return Vec::new();
         }
-        let mut hits: Vec<Hit<'a>> = Vec::new();
+        let (mut hits, mut headers): (Vec<Hit<'a>>, Vec<Hit<'a>>) = (Vec::new(), Vec::new());
         for (i, rule) in self.rules.iter().enumerate() {
             if matched.as_ref().is_some_and(|m| !m.matched(i)) {
                 continue;
             }
             for caps in rule.re.captures_iter(view) {
                 let Some(m) = caps.get(rule.capture) else { continue };
-                let value = &line[m.range()];
+                let mut value = &line[m.range()];
                 // An empty capture is not a secret. It would also make
                 // `fix::replace` loop forever, since an empty needle matches
                 // at every position without advancing.
@@ -179,10 +180,20 @@ impl RuleSet {
                 if !keep_excluded && rule.exclude.as_ref().is_some_and(|x| x.is_match(value)) {
                     continue;
                 }
+                if is_pem_header(value) {
+                    headers.push(Hit { rule: i, value });
+                    value = &line[m.start()..span_end(line, m.start(), value)];
+                    // Base64 can hold something shaped like a token; it is part of the key.
+                    hits.retain(|h| !value.contains(h.value));
+                }
                 if !hits.iter().any(|h| h.value.contains(value) || value.contains(h.value)) {
                     hits.push(Hit { rule: i, value });
                 }
             }
+        }
+        if keep_excluded {
+            // Versions up to 0.6 recorded a private key by its header alone.
+            hits.append(&mut headers);
         }
         hits
     }
@@ -213,11 +224,32 @@ fn parse(content: &str, origin: &str) -> Result<Vec<RuleSpec>, String> {
 
 /// Stable id for a secret: safe to store and print, useless for recovering it.
 pub fn fingerprint(rule: &str, value: &str) -> String {
+    let value = &*identity(value);
     let mut h = Sha256::new();
     h.update(rule.as_bytes());
     h.update([0]);
     h.update(value.as_bytes());
     h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// What makes two values the same secret: the value itself, or the key material
+/// of a private key. The same key reads differently when a tool numbers its
+/// lines or JSON is nested in JSON, and every key of a kind has the same header.
+pub fn identity(value: &str) -> Cow<'_, str> {
+    /// Shorter than any full line of a key, longer than what surrounds it.
+    const KEY_LINE: usize = 40;
+    if !is_pem_header(value) {
+        return Cow::Borrowed(value);
+    }
+    let body: String = blank_separators(value)
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')))
+        .filter(|run| run.len() >= KEY_LINE)
+        .collect();
+    if body.is_empty() {
+        Cow::Borrowed(value)
+    } else {
+        Cow::Owned(body)
+    }
 }
 
 /// Short values are fully masked. Longer ones keep four leading and two
@@ -240,20 +272,21 @@ pub fn is_pem_header(value: &str) -> bool {
 }
 
 /// Where the text of a secret ends. A private key rule matches only the
-/// `BEGIN` line, so the span runs through the matching `END` line: hiding the
-/// header alone would leave the key body in view.
+/// `BEGIN` line, so the span runs through the `END` line of the same kind:
+/// hiding the header alone would leave the key body in view. A header that is
+/// only mentioned has no body, so the span stops short of another key and of
+/// the next record of a transcript instead of swallowing what lies between.
 pub fn span_end(content: &str, start: usize, value: &str) -> usize {
     let end = start + value.len();
-    if !is_pem_header(value) {
+    let footer = value.trim_start().replacen("BEGIN", "END", 1);
+    if !is_pem_header(value) || value.contains("-----END") {
         return end;
     }
-    let rest = &content[end..];
-    let Some(footer) = rest.find("-----END") else { return end };
-    let after = footer + "-----END".len();
-    match rest[after..].find("-----") {
-        Some(close) => end + after + close + "-----".len(),
-        None => end,
+    let Some((body, _)) = content[end..].split_once(&footer) else { return end };
+    if body.contains("-----BEGIN") || body.lines().skip(1).any(|l| l.trim_start().starts_with('{')) {
+        return end;
     }
+    end + body.len() + footer.len()
 }
 
 fn entropy(s: &str) -> f64 {
@@ -362,6 +395,44 @@ mod tests {
         assert!(!out.contains(&key));
         let pem = set.redact("a -----BEGIN RSA PRIVATE KEY-----\\nMIIbody\\n-----END RSA PRIVATE KEY----- b");
         assert_eq!(pem, "a [private key hidden] b");
+    }
+
+    const KEY_KIND: &str = "RSA PRIVATE KEY";
+
+    #[test]
+    fn a_private_key_is_told_apart_by_its_body() {
+        let set = RuleSet::bundled();
+        let id = |line: &str| {
+            let hits = set.find(line);
+            assert!(hits.len() == 1 && is_pem_header(hits[0].value), "{line}");
+            fingerprint("private-key-block", hits[0].value)
+        };
+        let key = |body: &str| format!("-----BEGIN {KEY_KIND}-----\n{0}\n{0}\n-----END {KEY_KIND}-----", body.repeat(16));
+        let numbered: String = key("Aa1b").lines().enumerate().map(|(i, l)| format!("{:6}\t{l}\n", i + 1)).collect();
+        let json = |text: &str| serde_json::to_string(text).unwrap();
+        let known = id(&json(&key("Aa1b")));
+        assert_ne!(known, id(&json(&key("Zz9y"))), "another key with the same header");
+        assert_eq!(known, id(&json(&numbered)), "the same key, printed with line numbers");
+        assert_eq!(known, id(&json(&json(&key("Aa1b")))), "the same key, in JSON nested in JSON");
+        // A rule that comes first can match a piece of the body; the key still wins.
+        id(&json(&key(&format!("{}/", aws_key()))));
+        // A mention of the header has no body and keeps the id it always had.
+        let header = format!("-----BEGIN {KEY_KIND}-----");
+        assert_eq!(set.find(&format!("grep '{header}' src"))[0].value, header);
+    }
+
+    #[test]
+    fn a_mentioned_header_does_not_reach_an_unrelated_footer() {
+        let (header, footer) = (&format!("-----BEGIN {KEY_KIND}-----"), format!("-----END {KEY_KIND}-----"));
+        for rest in [
+            "' src\n-----END CERTIFICATE-----".to_string(),
+            format!("' src\"}}\n{{\"text\":\"{footer}"),
+            format!("' src {header}\\nMII\\n{footer}"),
+        ] {
+            assert_eq!(span_end(&format!("{header}{rest}"), 0, header), header.len(), "{rest}");
+        }
+        let key = format!("{header}\nMII\n{footer}");
+        assert_eq!(span_end(&format!("{key}\nafter"), 0, header), key.len(), "a plain text file breaks the lines of a key");
     }
 
     #[test]

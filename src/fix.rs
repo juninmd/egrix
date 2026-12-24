@@ -16,6 +16,7 @@ use crate::rules::{self, RuleSet};
 use crate::state::{self, Edit, Masked, State};
 use crate::text::blank_separators;
 use anyhow::{anyhow, bail, Context, Result};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 pub fn marker(id: &str) -> String {
@@ -101,7 +102,7 @@ fn scrub_backups(rules: &RuleSet, state: &State, id: &str, value: &str) -> Resul
         for edit in &record.edits {
             let Ok(content) = read(&edit.backup) else { continue };
             let (scrubbed, count) = replace(&content, value, &marker);
-            if count == 0 || original_text(rules, &scrubbed, other).is_none() {
+            if count == 0 || originals(rules, &scrubbed, other, 0).is_empty() {
                 continue;
             }
             if let Err(e) = write(&edit.backup, &scrubbed) {
@@ -180,17 +181,27 @@ pub fn unmask(rules: &RuleSet, state: &mut State, id: &str) -> Result<usize> {
                 continue;
             }
         };
-        if !current.contains(&marker) {
+        let markers = current.matches(&marker).count();
+        if markers == 0 {
             continue;
         }
         // The marker is still in the file, so the record must stay until the
         // original text is back. Dropping it here would leave `[REDACTED:…]` in
         // the transcript for good, with the backup deleted.
-        let Some(original) = original_text(rules, &backup, id) else {
+        let originals = originals(rules, &backup, id, markers);
+        let Some(last) = originals.last() else {
             failure.get_or_insert(anyhow!("{}: the backup no longer contains the secret, so it cannot be restored", edit.file.display()));
             continue;
         };
-        match write(&edit.file, &current.replace(&marker, original)) {
+        // The text behind each marker can differ: one key read twice, once with
+        // line numbers. Transcripts only grow, so the order still matches.
+        let mut pieces = current.split(&marker);
+        let mut text = pieces.next().unwrap_or_default().to_string();
+        for (i, piece) in pieces.enumerate() {
+            text.push_str(originals.get(i).unwrap_or(last));
+            text.push_str(piece);
+        }
+        match write(&edit.file, &text) {
             Ok(()) => restored += 1,
             Err(e) => {
                 failure.get_or_insert(e);
@@ -210,48 +221,76 @@ pub fn unmask(rules: &RuleSet, state: &mut State, id: &str) -> Result<usize> {
     Ok(restored)
 }
 
-/// The exact text the marker replaced, recovered from the backup.
-fn original_text<'a>(rules: &RuleSet, backup: &'a str, id: &str) -> Option<&'a str> {
-    for line in backup.lines() {
-        for hit in rules.find_recorded(line) {
-            if rules::fingerprint(&rules.rule(hit.rule).id, hit.value) == id {
-                let start = hit.value.as_ptr() as usize - backup.as_ptr() as usize;
-                return Some(&backup[start..rules::span_end(backup, start, hit.value)]);
-            }
+/// The exact texts that `markers` markers replaced, in order, recovered from
+/// the backup.
+fn originals<'a>(rules: &RuleSet, backup: &'a str, id: &str, markers: usize) -> Vec<&'a str> {
+    let recorded =
+        |line: &'a str| rules.find_recorded(line).into_iter().find(|h| rules::fingerprint(&rules.rule(h.rule).id, h.value) == id);
+    let Some(value) = backup.lines().find_map(recorded).map(|hit| hit.value) else { return Vec::new() };
+    let mut spans = occurrences(backup, value);
+    if rules::is_pem_header(value) && spans.len() < markers {
+        // Versions up to 0.6 masked every key with the same header as one secret.
+        let all: Vec<_> = backup.match_indices(value).map(|(start, _)| start..rules::span_end(backup, start, value)).collect();
+        if all.len() == markers {
+            spans = all;
         }
     }
-    None
+    if spans.is_empty() {
+        return vec![value];
+    }
+    spans.into_iter().map(|span| &backup[span]).collect()
 }
 
-/// Replace every occurrence of `value` that stands on its own. A value glued to
-/// identifier characters is left alone, so masking a short secret cannot mangle
-/// an unrelated word that happens to contain it.
-fn replace(content: &str, value: &str, marker: &str) -> (String, usize) {
+/// Where `value` stands on its own. A value glued to identifier characters is
+/// left alone, so masking a short secret cannot mangle an unrelated word that
+/// happens to contain it.
+fn occurrences(content: &str, value: &str) -> Vec<Range<usize>> {
     if value.is_empty() {
-        return (content.to_string(), 0);
+        return Vec::new();
+    }
+    if rules::is_pem_header(value) {
+        return key_occurrences(content, value);
     }
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     // In a transcript the character before a value is often the `n` of an
     // escaped line break, which is not part of a word.
     let view = blank_separators(content);
+    content
+        .match_indices(value)
+        .map(|(start, _)| start..start + value.len())
+        .filter(|r| {
+            view[..r.start].chars().next_back().is_none_or(|c| !is_ident(c)) && view[r.end..].chars().next().is_none_or(|c| !is_ident(c))
+        })
+        .collect()
+}
+
+/// The same for a private key: every copy of that key, however it was printed,
+/// and no other key that shares its header.
+fn key_occurrences(content: &str, value: &str) -> Vec<Range<usize>> {
+    let header = &value[..value.find("KEY").and_then(|at| value[at..].find("-----").map(|n| at + n + 5)).unwrap_or(value.len())];
+    let wanted = rules::identity(value);
+    content
+        .match_indices(header)
+        .filter(|(start, _)| {
+            let line = content[*start..].lines().next().unwrap_or_default();
+            rules::identity(&line[..rules::span_end(line, 0, header)]) == wanted
+        })
+        .map(|(start, _)| start..rules::span_end(content, start, header))
+        .collect()
+}
+
+/// Replace every occurrence of `value`; returns how many there were.
+fn replace(content: &str, value: &str, marker: &str) -> (String, usize) {
+    let spans = occurrences(content, value);
     let mut out = String::with_capacity(content.len());
-    let (mut cursor, mut count) = (0, 0);
-    while let Some(found) = content[cursor..].find(value) {
-        let start = cursor + found;
-        let end = rules::span_end(content, start, value);
-        let standalone = rules::is_pem_header(value)
-            || (view[..start].chars().next_back().is_none_or(|c| !is_ident(c)) && view[end..].chars().next().is_none_or(|c| !is_ident(c)));
-        out.push_str(&content[cursor..start]);
-        if standalone {
-            out.push_str(marker);
-            count += 1;
-        } else {
-            out.push_str(&content[start..end]);
-        }
-        cursor = end;
+    let mut cursor = 0;
+    for span in &spans {
+        out.push_str(&content[cursor..span.start]);
+        out.push_str(marker);
+        cursor = span.end;
     }
     out.push_str(&content[cursor..]);
-    (out, count)
+    (out, spans.len())
 }
 
 fn read(path: &Path) -> Result<String> {
@@ -353,8 +392,22 @@ mod tests {
     #[test]
     fn private_key_is_masked_through_the_footer() {
         let text = "a -----BEGIN RSA PRIVATE KEY-----\\nMIIEow\\n-----END RSA PRIVATE KEY----- b";
-        let (out, n) = replace(text, "-----BEGIN RSA PRIVATE KEY-----", "[X]");
-        assert_eq!((out.as_str(), n), ("a [X] b", 1));
+        let value = &text[2..text.len() - 2];
+        assert_eq!(RuleSet::bundled().find(text)[0].value, value);
+        assert_eq!(replace(text, value, "[X]"), ("a [X] b".to_string(), 1));
+    }
+
+    /// Records written up to 0.6 hold one id for every key with the same header.
+    #[test]
+    fn keys_masked_as_one_secret_come_back_in_order() {
+        let rules = RuleSet::bundled();
+        let kind = "RSA PRIVATE KEY";
+        let header = &format!("-----BEGIN {kind}-----");
+        let key = |body: &str| format!("{header}\\n{}\\n-----END {kind}-----", body.repeat(16));
+        let (first, second) = (key("Aa1b"), key("Zz9y"));
+        let backup = format!("{{\"a\":\"{first}\"}}\n{{\"b\":\"{second}\"}}\n");
+        let id = rules::fingerprint("private-key-block", header);
+        assert_eq!(originals(&rules, &backup, &id, 2), [first, second]);
     }
 
     #[test]
@@ -362,8 +415,8 @@ mod tests {
         let rules = RuleSet::bundled();
         let backup = "line one\nkey AKIAIOSFODNN7EXAMPLE end\n";
         let id = rules::fingerprint("aws-access-key-id", "AKIAIOSFODNN7EXAMPLE");
-        assert_eq!(original_text(&rules, backup, &id), Some("AKIAIOSFODNN7EXAMPLE"));
-        assert_eq!(original_text(&rules, backup, "0000000000000000"), None);
+        assert_eq!(originals(&rules, backup, &id, 1), ["AKIAIOSFODNN7EXAMPLE"]);
+        assert!(originals(&rules, backup, "0000000000000000", 1).is_empty());
     }
 
     #[test]

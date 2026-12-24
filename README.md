@@ -278,7 +278,8 @@ private copy of the original file under `~/.local/share/egrix/backup`.
 `egrix fix --undo` puts the values back.
 
 - It asks before writing. Without a terminal it refuses, unless you pass `--yes`.
-- Private keys are masked through the `END` line, not just the header.
+- Private keys are masked through the `END` line, not just the header. Each key
+  is its own finding, told apart by its body.
 - Close your agents first: one that is running may rewrite its transcript.
 - The backup holds the original values. Masking a secret also takes its value
   out of the backups kept for other secrets, so each backup holds only the one
