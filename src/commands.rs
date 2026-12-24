@@ -2,6 +2,7 @@
 //! and returns the process exit code; none of them contains scanning or
 //! matching logic of its own.
 
+use crate::baseline::Baseline;
 use crate::cli::{Filter, Group, HostsAction, Output, RulesAction};
 use crate::guard::{self, Hook};
 use crate::guard_setup::{self, Status};
@@ -21,20 +22,25 @@ const EXCERPT_RADIUS: usize = 3;
 /// Sightings printed by `egress --show`.
 const MAX_SHOWN: usize = 5;
 
-pub fn options(filter: &Filter) -> Result<Options> {
+pub fn options(filter: &Filter, baseline: Option<Baseline>) -> Result<Options> {
     let since = match &filter.since {
         Some(span) => Some(time::parse_span(span).with_context(|| format!("`{span}` is not a period. Use 7d, 2w or 3m; 0d is today."))?),
         None => None,
     };
-    Ok(Options { agent: filter.agent, since, repo: filter.repo.clone() })
+    Ok(Options { agent: filter.agent, since, repo: filter.repo.clone(), baseline })
 }
 
 fn load(filter: &Filter) -> Result<(Env, Report)> {
+    load_with_baseline(filter, None)
+}
+
+fn load_with_baseline(filter: &Filter, baseline: Option<&Path>) -> Result<(Env, Report)> {
     let env = Env::load()?;
     for warning in &env.rules.warnings {
         eprintln!("egrix: warning: {warning}");
     }
-    let report = scan::scan(&env, &options(filter)?);
+    let baseline = baseline.map(Baseline::load).transpose()?;
+    let report = scan::scan(&env, &options(filter, baseline)?);
     Ok((env, report))
 }
 
@@ -56,13 +62,13 @@ fn emit(report: &Report, output: &Output, text: impl FnOnce(Style) -> String, ht
     Ok(verdict(report))
 }
 
-pub fn scan(filter: &Filter, output: &Output) -> Result<ExitCode> {
-    let (_, report) = load(filter)?;
+pub fn scan(filter: &Filter, output: &Output, baseline: Option<&Path>) -> Result<ExitCode> {
+    let (_, report) = load_with_baseline(filter, baseline)?;
     emit(&report, output, |st| report::text::summary(&report, output.reveal, st), || report::html::render(&report, false))
 }
 
-pub fn secrets(filter: &Filter, output: &Output, group: Group, show: Option<&str>) -> Result<ExitCode> {
-    let (env, mut report) = load(filter)?;
+pub fn secrets(filter: &Filter, output: &Output, group: Group, show: Option<&str>, baseline: Option<&Path>) -> Result<ExitCode> {
+    let (env, mut report) = load_with_baseline(filter, baseline)?;
     report.hosts.clear();
     if let Some(id) = show {
         let secret = find_secret(&report, id)?;
@@ -74,8 +80,8 @@ pub fn secrets(filter: &Filter, output: &Output, group: Group, show: Option<&str
     emit(&report, output, |st| report::text::secrets(&report, group, output.reveal, st), || report::html::render(&report, false))
 }
 
-pub fn egress(filter: &Filter, output: &Output, show: Option<&str>, all: bool) -> Result<ExitCode> {
-    let (env, mut report) = load(filter)?;
+pub fn egress(filter: &Filter, output: &Output, show: Option<&str>, all: bool, baseline: Option<&Path>) -> Result<ExitCode> {
+    let (env, mut report) = load_with_baseline(filter, baseline)?;
     report.secrets.clear();
     if let Some(name) = show {
         let name = hosts::normalize(name);
@@ -336,8 +342,16 @@ fn rules_test(env: &Env, file: &Path) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn baseline(filter: &Filter) -> Result<ExitCode> {
+pub fn baseline(filter: &Filter, export: Option<&Path>) -> Result<ExitCode> {
     let (mut env, report) = load(filter)?;
+    if let Some(path) = export {
+        let baseline = Baseline::from_report(&report);
+        let (secrets, hosts) = (baseline.secrets.len(), baseline.hosts.len());
+        baseline.save(path)?;
+        println!("Wrote {} and {} to {}.", plural(secrets, "secret"), plural(hosts, "flagged host"), path.display());
+        println!("Commit or share it, then pass `--baseline {}` to `egrix scan`, `secrets` or `egress`.", path.display());
+        return Ok(ExitCode::SUCCESS);
+    }
     let added = accept(&mut env.state, &report);
     env.save_state()?;
     println!("Baseline updated: {} accepted. Scans now fail only on new ones.", plural(added, "finding"));

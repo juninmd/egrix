@@ -15,6 +15,7 @@
 //!   the user asks. The one network call besides the update check.
 //! - `model`, `state`, `paths`, `time`: shared types and persistence.
 
+mod baseline;
 mod cli;
 mod commands;
 mod context;
@@ -76,9 +77,13 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         None => default_command(),
-        Some(Command::Scan { filter, output }) => commands::scan(&filter, &output),
-        Some(Command::Secrets { filter, output, group, show }) => commands::secrets(&filter, &output, group, show.as_deref()),
-        Some(Command::Egress { filter, output, show, all }) => commands::egress(&filter, &output, show.as_deref(), all),
+        Some(Command::Scan { filter, output, baseline }) => commands::scan(&filter, &output, baseline.baseline.as_deref()),
+        Some(Command::Secrets { filter, output, group, show, baseline }) => {
+            commands::secrets(&filter, &output, group, show.as_deref(), baseline.baseline.as_deref())
+        }
+        Some(Command::Egress { filter, output, show, all, baseline }) => {
+            commands::egress(&filter, &output, show.as_deref(), all, baseline.baseline.as_deref())
+        }
         Some(Command::Fix { filter, id, undo, forget, yes }) => {
             if forget {
                 commands::forget(&filter, id.as_deref(), yes)
@@ -90,7 +95,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Some(Command::Verify { id, all, filter }) => commands::verify(id.as_deref(), all, &filter),
         Some(Command::Hosts { action }) => commands::hosts(&action),
         Some(Command::Rules { action }) => commands::rules(&action),
-        Some(Command::Baseline { filter }) => commands::baseline(&filter),
+        Some(Command::Baseline { filter, export }) => commands::baseline(&filter, export.as_deref()),
         Some(Command::Redact { file }) => commands::redact(file.as_deref()),
         Some(Command::Guard { agent, print_config, install, status, yes }) => {
             commands::guard(agent, commands::GuardAction::from_flags(print_config, install, status), yes)
@@ -115,5 +120,5 @@ fn default_command() -> anyhow::Result<ExitCode> {
             return tui::run();
         }
     }
-    commands::scan(&Filter::default(), &Output::default())
+    commands::scan(&Filter::default(), &Output::default(), None)
 }

@@ -196,7 +196,11 @@ egrix scan --json                 # machine-readable, values never included
 egrix scan --sarif > egrix.sarif  # for code-scanning dashboards
 egrix scan --since 7d --repo shop-api --agent claude
 egrix baseline                    # accept what is there; fail only on new findings
+egrix baseline --export .egrix-baseline.json   # commit a shared baseline for the team and CI
+egrix scan --baseline .egrix-baseline.json     # fail only on findings missing from that file
 ```
+
+`--export` writes fingerprints, rule ids, redacted previews and flagged host names, never raw values. `--baseline` works with `scan`, `secrets` and `egress` and leaves local state untouched.
 
 | Exit code | Meaning |
 | --- | --- |
