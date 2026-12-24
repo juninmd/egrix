@@ -393,15 +393,17 @@ pub enum GuardAction {
     Answer,
     PrintConfig,
     Install,
+    Uninstall,
     Status,
 }
 
 impl GuardAction {
-    pub fn from_flags(print_config: bool, install: bool, status: bool) -> Self {
-        match (print_config, install, status) {
-            (true, _, _) => Self::PrintConfig,
-            (_, true, _) => Self::Install,
-            (_, _, true) => Self::Status,
+    pub fn from_flags(print_config: bool, install: bool, uninstall: bool, status: bool) -> Self {
+        match (print_config, install, uninstall, status) {
+            (true, _, _, _) => Self::PrintConfig,
+            (_, true, _, _) => Self::Install,
+            (_, _, true, _) => Self::Uninstall,
+            (_, _, _, true) => Self::Status,
             _ => Self::Answer,
         }
     }
@@ -431,6 +433,9 @@ pub fn redact(file: Option<&Path>) -> Result<ExitCode> {
 }
 
 pub fn guard(agent: Option<Hook>, action: GuardAction, yes: bool) -> Result<ExitCode> {
+    if yes && !matches!(action, GuardAction::Install | GuardAction::Uninstall) {
+        bail!("--yes goes with --install or --uninstall");
+    }
     let agent = match (action, agent) {
         (GuardAction::Status, agent) => return guard_status(agent),
         (GuardAction::PrintConfig, Some(agent)) => {
@@ -438,6 +443,7 @@ pub fn guard(agent: Option<Hook>, action: GuardAction, yes: bool) -> Result<Exit
             return Ok(ExitCode::SUCCESS);
         }
         (GuardAction::Install, Some(agent)) => return guard_install(agent, yes),
+        (GuardAction::Uninstall, Some(agent)) => return guard_uninstall(agent, yes),
         (_, Some(agent)) => agent,
         (_, None) => bail!("name the agent: claude, codex, gemini, copilot, opencode or antigravity"),
     };
@@ -502,5 +508,30 @@ fn guard_install(agent: Hook, yes: bool) -> Result<ExitCode> {
     if agent == Hook::Codex {
         println!("Codex runs a new hook only after you trust it: open Codex and approve egrix's hooks with /hooks.");
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn guard_uninstall(agent: Hook, yes: bool) -> Result<ExitCode> {
+    let paths = crate::paths::Paths::from_env()?;
+    let name = guard_setup::name(agent);
+    let change = guard_setup::plan_remove(agent, &paths)?;
+    let file = paths.tilde(&change.file);
+    if change.is_noop() {
+        println!("The guard is not on for {name} ({file}); nothing to remove.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    match &change.new {
+        None => println!("Remove {file}. The current file is kept as {file}.egrix-bak."),
+        Some(_) => {
+            println!("Remove egrix's hooks for {name} from {file}. Everything else stays; the current file is kept as {file}.egrix-bak.")
+        }
+    }
+    println!("Restart {name} to load the change.");
+    if !yes && !confirm("Proceed?")? {
+        println!("Nothing changed.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    guard_setup::apply(&change)?;
+    println!("Guard off for {name}. Check with `egrix guard --status`.");
     Ok(ExitCode::SUCCESS)
 }

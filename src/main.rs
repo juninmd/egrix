@@ -97,8 +97,8 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Some(Command::Rules { action }) => commands::rules(&action),
         Some(Command::Baseline { filter, export }) => commands::baseline(&filter, export.as_deref()),
         Some(Command::Redact { file }) => commands::redact(file.as_deref()),
-        Some(Command::Guard { agent, print_config, install, status, yes }) => {
-            commands::guard(agent, commands::GuardAction::from_flags(print_config, install, status), yes)
+        Some(Command::Guard { agent, print_config, install, uninstall, status, yes }) => {
+            commands::guard(agent, commands::GuardAction::from_flags(print_config, install, uninstall, status), yes)
         }
         Some(Command::Update { check, enable_auto, disable_auto, check_background }) => {
             let paths = paths::Paths::from_env()?;
