@@ -80,7 +80,31 @@ async function gif(name, steps) {
   console.log("gif", name);
 }
 
-const ctx = { key, shot, gif, settle, sleep, launch };
+// Type a shell command into a clean screen, run it and keep the picture trimmed to its output.
+async function run(name, command) {
+  child.stdin.write("q"); await sleep(300); child.kill(); await chain;
+  await page.evaluate(() => term.reset());
+  const text = execFileSync("sh", ["-c", `${command} 2>&1`], { env: { ...env, PATH: `${path.dirname(bin)}:${env.PATH}` }, cwd: home }).toString();
+  const lines = await page.evaluate((t) => new Promise((r) => term.write(t, () => r(term.buffer.active.cursorY + 1))),
+    `\x1b[36m$\x1b[0m ${command}\r\n${text.trimEnd().replaceAll("\n", "\r\n")}`);
+  const box = await wrap.boundingBox();
+  const height = 36 + (box.height - 36) * lines / ROWS;
+  await page.screenshot({ path: path.join(out, name + ".png"), clip: { ...box, height } });
+  console.log("run", name);
+}
+
+// The HTML report, opened from disk like a user would.
+async function report(name) {
+  const file = path.join(home, "report.html");
+  fs.writeFileSync(file, execFileSync("sh", ["-c", `"${bin}" scan --html || [ $? -eq 1 ]`], { env, cwd: home }));
+  const tab = await browser.newPage({ viewport: { width: 1192, height: 818 }, colorScheme: "dark" });
+  await tab.goto("file://" + file);
+  await tab.screenshot({ path: path.join(out, name + ".png") });
+  await tab.close();
+  console.log("report", name);
+}
+
+const ctx = { key, shot, gif, settle, sleep, launch, run, report };
 const script = await import(path.join(here, "scenes.mjs"));
 await script.default(ctx);
 key("q"); await sleep(300); child.kill();
