@@ -4,7 +4,7 @@
 
 use super::repo_label;
 use crate::model::{Host, Report, Secret, Severity, Verdict};
-use crate::time;
+use crate::{rotate, time};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
@@ -154,6 +154,9 @@ fn secret_status(s: &Secret) -> String {
     if tags.is_empty() {
         tags.push("<span class=\"badge neutral\">open</span>".to_string());
     }
+    if let Some(page) = rotate::page(s).filter(|_| !s.progress.rotated) {
+        tags.push(format!("<a href=\"{}\" target=\"_blank\" rel=\"noreferrer\">Rotate at {}</a>", esc(page.url), esc(page.provider)));
+    }
     tags.join(" ")
 }
 
@@ -239,6 +242,7 @@ code { font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-w
 .sev-high, .bad { background: var(--bad-bg); color: var(--bad); }
 .sev-medium, .warn { background: var(--warn-bg); color: var(--warn); }
 .sev-low, .neutral { background: var(--neutral-bg); color: var(--muted); }
+a { color: var(--accent); white-space: nowrap; }
 .ok { background: var(--ok-bg); color: var(--ok); }
 .banner { padding: 10px 12px; border-radius: 8px; }
 .banner.warn { background: var(--warn-bg); color: var(--warn); }

@@ -11,7 +11,7 @@ use crate::report::{self, plural, Style};
 use crate::rules::RuleSet;
 use crate::scan::{self, Env, Options};
 use crate::state::{Rotation, State};
-use crate::{context, fix, hosts, time, verify};
+use crate::{context, fix, hosts, rotate, time, verify};
 use anyhow::{bail, Context, Result};
 use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
@@ -182,6 +182,21 @@ pub fn forget(filter: &Filter, id: Option<&str>, yes: bool) -> Result<ExitCode> 
     env.save_state()?;
     let files = result.context("some backups could not be deleted; the others are gone")?;
     println!("Deleted {} of {}.", plural(files, "backup file"), plural(ids.len(), "secret"));
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn rotate(id: &str) -> Result<ExitCode> {
+    let (_, report) = load(&Filter::default())?;
+    let secret = find_secret(&report, id)?;
+    let Some(page) = rotate::page(secret) else {
+        bail!("egrix knows no page for {}. Replace it where it was created, then run `egrix mark {id} --rotated`.", secret.rule);
+    };
+    // Alone on standard output, so a script can use it.
+    println!("{}", page.url);
+    if std::io::stdout().is_terminal() {
+        let opened = if rotate::open(page) { "Opening it in your browser" } else { "Open it in a browser" };
+        eprintln!("{opened}. Replace the credential at {}, then run `egrix mark {id} --rotated`.", page.provider);
+    }
     Ok(ExitCode::SUCCESS)
 }
 

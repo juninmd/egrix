@@ -30,7 +30,7 @@ Camadas, de fora para dentro. Uma camada não depende das que estão acima dela.
 | Entrada | `main.rs` (dashboard num terminal, texto fora dele), `cli.rs` (só argumentos), `commands.rs` (uma função por comando), `tui/` (`app` estado, `ui` desenho, `theme` cores, `mod` teclas) |
 | Saída | `report/`: `text`, `json`, `sarif`, `html`, todos do mesmo `Report` |
 | Scan | `scan.rs`: transcripts entram, `Report` sai; não imprime nada |
-| Domínio | `sources.rs` (onde cada agente guarda o histórico), `rules.rs` (regras e redação), `hosts.rs` (vereditos), `guard.rs` (resposta aos hooks e `redact`), `guard_setup.rs` (`--status`, `--install`), `fix.rs` (máscara e undo), `baseline.rs` (arquivo de baseline do time), `context.rs` (trecho redigido), `verify.rs` (pergunta ao provedor), `git.rs` (diretório -> repositório) |
+| Domínio | `sources.rs` (onde cada agente guarda o histórico), `rules.rs` (regras e redação), `hosts.rs` (vereditos), `guard.rs` (resposta aos hooks e `redact`), `guard_setup.rs` (`--status`, `--install`), `fix.rs` (máscara e undo), `baseline.rs` (arquivo de baseline do time), `context.rs` (trecho redigido), `verify.rs` (pergunta ao provedor), `rotate.rs` (página de rotação de cada provedor), `git.rs` (diretório -> repositório) |
 | Base | `text.rs` (blanks sem mudar offsets), `model.rs`, `state.rs`, `paths.rs` (único que monta caminhos sob o HOME), `time.rs` |
 
 Fora disso: `update.rs` (auto-update com SHA-256), `assets/rules/secrets.toml`
@@ -43,6 +43,8 @@ e `tests/` (o binário de ponta a ponta com HOME temporário).
 - **Regra de segredo:** `assets/rules/secrets.toml`, com teste em `rules.rs`.
 - **Provedor do `verify`:** uma entrada em `probe`, com teste: uma requisição
   read-only à API oficial, host fixo, HTTPS, sem redirect.
+- **Página de rotação:** uma entrada em `find`, em `rotate.rs`, com URL fixa tirada
+  da doc oficial do provedor.
 - **Hook de agente:** formatos só em `guard.rs`, com teste; confira a doc
   oficial linkada em `docs/guard.md`.
 
@@ -56,7 +58,8 @@ e `tests/` (o binário de ponta a ponta com HOME temporário).
 - Rede só em `update.rs` e `verify.rs`. O scan é offline e `git.rs` não executa
   `git`. No `verify`, o valor vai só ao provedor que o emitiu e nunca é logado,
   salvo nem posto em mensagem de erro; roda apenas a pedido (`egrix verify` ou
-  tecla `v` com confirmação).
+  tecla `v` com confirmação). `rotate.rs` só entrega ao navegador uma URL fixa,
+  sem o valor, a pedido (`egrix rotate` ou tecla `o`).
 - `egrix guard` roda a cada prompt e tool call: sem rede, sem escrita em disco,
   sem update check.
 - Regras vêm só do binário e de `~/.config/egrix/rules/`, nunca do repositório

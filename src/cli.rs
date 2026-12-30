@@ -90,6 +90,14 @@ pub enum Command {
         #[arg(long, group = "what")]
         clear: bool,
     },
+    /// Open the provider's page where a credential is revoked and replaced
+    #[command(
+        long_about = "Open the provider's page where a credential is revoked and replaced.\n\nPrints the address and, in a terminal, opens it in your browser. The address is fixed in egrix and never holds the value. When you are done, `egrix mark <id> --rotated` records it."
+    )]
+    Rotate {
+        /// Secret id, or a unique prefix of it
+        id: String,
+    },
     /// Ask each credential's provider whether it still works (the only scan-side network call)
     #[command(
         long_about = "Ask each credential's provider whether it still works.\n\nSends one read-only request per secret to the official API of the service that issued it (GitHub, OpenAI, Stripe, Slack…), over HTTPS with redirects off. The value goes nowhere else and is never stored; only the verdict is printed. Credentials with no known check are reported as such.",

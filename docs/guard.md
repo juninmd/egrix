@@ -25,6 +25,17 @@ JSON on a zero exit); `2` on an error such as input that is not JSON. Claude
 Code, Copilot CLI and Antigravity treat a failing `PreToolUse` hook as a deny;
 Codex and Gemini CLI treat exit `2` as a block.
 
+## What each agent supports
+
+| Agent | Prompt with a secret | Tool reading a secrets file | Secret in tool output |
+| --- | --- | --- | --- |
+| Claude Code | blocked (`UserPromptSubmit`) | denied (`PreToolUse` + `Read` deny rules) | redacted (`PostToolUse`) |
+| Codex CLI | blocked (`UserPromptSubmit`) | denied (`PreToolUse`) | redacted (`PostToolUse`) |
+| Gemini CLI | blocked (`BeforeAgent`) | denied (`BeforeTool`) | redacted (`AfterTool`) |
+| GitHub Copilot CLI | redacted (`userPromptTransformed`) | denied (`preToolUse`) | redacted (`postToolUse`) |
+| opencode | redacted (`chat.message` plugin hook) | denied (`tool.execute.before`) | redacted (`tool.execute.after`) |
+| Antigravity (`agy`) | model call stopped (`PreInvocation`) | denied (`PreToolUse`) | redacted (`PostToolUse`) |
+
 ## Install and check
 
 ```sh

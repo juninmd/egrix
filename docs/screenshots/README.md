@@ -1,6 +1,6 @@
 # Dashboard screenshots
 
-Captured on Linux on 2026-12-30 from v0.11.0, in a 128x34 pseudo-terminal
+Captured on Linux on 2026-12-30, with the version still at 0.11.0, in a 128x34 pseudo-terminal
 rendered by xterm.js in headless Chromium. `capture/` holds everything that made
 them, so they can be regenerated whenever the dashboard changes:
 
@@ -25,10 +25,11 @@ shown through egrix's own redacted preview.
 | --- | --- |
 | `tour.gif` | Summary, a repository's secrets, a transcript, Egress, the period switch |
 | `filter.gif` | Filtering the secrets and switching the grouping |
-| `resolve.gif` | Rotating and masking one credential, then the Summary |
+| `resolve.gif` | Opening the provider's page, rotating and masking one credential, then the Summary |
 | `dashboard-summary.png` | Summary, all time: 6 open secrets, 6 flagged hosts, 3 repositories |
 | `dashboard-summary-7-days.png` | Same data, 7-day period |
 | `dashboard-secrets.png` | Secrets grouped by repository, with the detail pane |
+| `dashboard-rotate.png` | `o`: the page where the provider replaces the credential (no browser in the capture) |
 | `dashboard-secrets-filter.png` | Secrets filtered by `token` |
 | `dashboard-transcript.png` | Read-only transcript excerpt around a sighting, redacted |
 | `dashboard-egress.png` | Flagged, unknown and allowed destinations, IPv6 included |
