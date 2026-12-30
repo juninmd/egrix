@@ -108,7 +108,7 @@ secrets with no recognizable format. Transcripts over 50 MB are skipped and coun
 cargo install egrix    # Rust 1.88 or newer
 ```
 
-Or take a prebuilt binary for Linux, macOS (Apple silicon) or Windows from the
+Or take a prebuilt binary for Linux, macOS or Windows from the
 [releases](https://github.com/juninmd/egrix/releases), with checksums and build
 provenance (`gh attestation verify egrix-linux-x86_64 --repo juninmd/egrix`).
 

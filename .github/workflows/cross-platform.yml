@@ -1,11 +1,16 @@
 name: Cross-platform CI
 
-# macOS (10x) and Windows (2x) runners are too costly to burn on every PR/push.
-# Linux CI runs in ci.yml; this suite runs only for release tags or on demand.
+# Linux CI runs in ci.yml on every PR. This suite runs on demand, for release
+# tags, and for PRs that touch the updater or the way binaries are released.
 on:
   push:
     tags:
       - 'v*'
+  pull_request:
+    paths:
+      - 'src/update.rs'
+      - '.github/workflows/release.yaml'
+      - '.github/workflows/cross-platform.yml'
   workflow_dispatch:
 
 permissions:
@@ -42,3 +47,10 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       - run: cargo clippy --all-targets --no-default-features --locked -- -D warnings
+      # The release cross-compiles the Intel binary on an Apple silicon runner.
+      - name: Build the Intel macOS binary
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          file target/x86_64-apple-darwin/release/egrix | grep x86_64

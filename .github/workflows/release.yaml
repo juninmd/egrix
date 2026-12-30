@@ -261,6 +261,9 @@ jobs:
           fi
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+  # Every platform `egrix update` supports is built on every release: the updater
+  # installs from the latest release only, so a missing binary breaks it there.
+  # Standard macOS and Windows runners are free for public repositories.
   build:
     needs: [check-version, bump-version]
     if: needs.check-version.outputs.should_release == 'true'
@@ -281,6 +284,15 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
             artifact: egrix-linux-aarch64
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            artifact: egrix-macos-aarch64
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            artifact: egrix-macos-x86_64
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            artifact: egrix-windows-x86_64.exe
 
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -342,85 +354,9 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}
 
-  # Desktop binaries are expensive (macOS 10x, Windows 2x). They only build on
-  # manual dispatch so routine automatic releases stay on Linux runners.
-  build-desktop:
-    needs: [check-version, bump-version]
-    if: needs.check-version.outputs.should_release == 'true' && github.event_name == 'workflow_dispatch'
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-      artifact-metadata: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            artifact: egrix-macos-aarch64
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-            artifact: egrix-windows-x86_64.exe
-
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.bump-version.outputs.sha }}
-          persist-credentials: false
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target }}
-
-      - name: Cache Cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-${{ matrix.artifact }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ matrix.artifact }}-cargo-
-
-      - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }}
-
-      - name: Prepare artifact (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          cp target/${{ matrix.target }}/release/egrix ${{ matrix.artifact }}
-          chmod +x ${{ matrix.artifact }}
-
-      - name: Prepare artifact (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          Copy-Item "target\${{ matrix.target }}\release\egrix.exe" "${{ matrix.artifact }}"
-
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: ${{ matrix.artifact }}
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}
-
   release:
-    needs: [check-version, bump-version, build, build-desktop]
-    if: >-
-      always() && !cancelled() &&
-      needs.check-version.outputs.should_release == 'true' &&
-      needs.bump-version.result == 'success' &&
-      needs.build.result == 'success' &&
-      (needs.build-desktop.result == 'success' || needs.build-desktop.result == 'skipped')
+    needs: [check-version, bump-version, build]
+    if: needs.check-version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Creating the GitHub Release + tag needs write to repo contents.
@@ -443,6 +379,15 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+
+      - name: Check that every binary the updater asks for is here
+        run: |
+          set -euo pipefail
+          names="$(sed -n 's/.*=> Ok("\(egrix-[^"]*\)").*/\1/p' src/update.rs)"
+          [ -n "$names" ] || { echo "::error::No asset names found in src/update.rs"; exit 1; }
+          for name in $names; do
+            test -s "artifacts/$name" || { echo "::error::$name was not built"; exit 1; }
+          done
 
       - name: Create checksums
         run: |
@@ -498,6 +443,43 @@ jobs:
             artifacts/*.intoto.jsonl
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Runs a real `egrix update` from an old release to the one just published.
+  verify-update:
+    needs: [check-version, release]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: egrix-linux-x86_64
+          - os: ubuntu-24.04-arm
+            artifact: egrix-linux-aarch64
+          - os: macos-latest
+            artifact: egrix-macos-aarch64
+          - os: windows-latest
+            artifact: egrix-windows-x86_64.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Update from v0.5.1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ matrix.artifact }}
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          bin=./egrix
+          if [ "$RUNNER_OS" = Windows ]; then bin=./egrix.exe; fi
+          curl -fsSL --retry 3 -o "$bin" "https://github.com/${GITHUB_REPOSITORY}/releases/download/v0.5.1/${ARTIFACT}"
+          chmod +x "$bin"
+          "$bin" update
+          "$bin" --version | grep -F "$VERSION"
 
   # Publishes the same version to crates.io alongside the GitHub release.
   # Prefers OIDC Trusted Publishing (no standing secret); falls back to a
