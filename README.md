@@ -146,12 +146,16 @@ stops a long scan before the dashboard opens.
 | `b` | everywhere | accept everything listed as the baseline |
 | `?` `q` | everywhere | help, quit |
 
+The dashboard paints its own dark screen, in 24-bit color when the terminal sets
+`COLORTERM`, and in 256 or 16 colors elsewhere. `NO_COLOR` turns colors off: the
+selected row keeps its `›`.
+
 `M` respects the active filter and period, and says how many secrets and files
 it will touch before doing anything.
 
 ## How it looks
 
-Captured from v0.9.0 against a synthetic `HOME` with fake credentials; see
+Captured from v0.11.0 against a synthetic `HOME` with fake credentials; see
 [`docs/screenshots`](https://github.com/juninmd/egrix/tree/main/docs/screenshots)
 for the fixture and the script that regenerates them.
 

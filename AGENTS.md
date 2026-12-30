@@ -27,7 +27,7 @@ Camadas, de fora para dentro. Uma camada não depende das que estão acima dela.
 
 | Camada | Módulos em `src/` |
 | --- | --- |
-| Entrada | `main.rs` (dashboard num terminal, texto fora dele), `cli.rs` (só argumentos), `commands.rs` (uma função por comando), `tui/` (`app` estado, `ui` desenho, `mod` teclas) |
+| Entrada | `main.rs` (dashboard num terminal, texto fora dele), `cli.rs` (só argumentos), `commands.rs` (uma função por comando), `tui/` (`app` estado, `ui` desenho, `theme` cores, `mod` teclas) |
 | Saída | `report/`: `text`, `json`, `sarif`, `html`, todos do mesmo `Report` |
 | Scan | `scan.rs`: transcripts entram, `Report` sai; não imprime nada |
 | Domínio | `sources.rs` (onde cada agente guarda o histórico), `rules.rs` (regras e redação), `hosts.rs` (vereditos), `guard.rs` (resposta aos hooks e `redact`), `guard_setup.rs` (`--status`, `--install`), `fix.rs` (máscara e undo), `baseline.rs` (arquivo de baseline do time), `context.rs` (trecho redigido), `verify.rs` (pergunta ao provedor), `git.rs` (diretório -> repositório) |

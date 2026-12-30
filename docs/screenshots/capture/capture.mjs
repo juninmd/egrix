@@ -14,7 +14,7 @@ const here = path.dirname(new URL(import.meta.url).pathname);
 const xtermDir = path.dirname(require.resolve("@xterm/xterm/package.json"));
 
 const theme = {
-  background: "#0d1117", foreground: "#d6dbe1", cursor: "#0d1117",
+  background: "#0a0a0a", foreground: "#d6dbe1", cursor: "#0a0a0a",
   black: "#1b1f24", red: "#ff5f56", green: "#3fb950", yellow: "#e3b341",
   blue: "#58a6ff", magenta: "#bc8cff", cyan: "#39c5cf", white: "#c9d1d9",
   brightBlack: "#6e7681", brightRed: "#ff7b72", brightGreen: "#56d364", brightYellow: "#f2cc60",
@@ -24,11 +24,11 @@ const theme = {
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 1 });
 await page.setContent(`<html><head><style>${fs.readFileSync(path.join(xtermDir, "css/xterm.css"))}
-  body{margin:0;background:#0d1117} #wrap{display:inline-block;padding:18px 20px;background:#0d1117}</style></head>
+  body{margin:0;background:#0a0a0a} #wrap{display:inline-block;padding:18px 20px;background:#0a0a0a}</style></head>
   <body><div id="wrap"><div id="t"></div></div></body></html>`);
 await page.addScriptTag({ path: path.join(xtermDir, "lib/xterm.js") });
 await page.evaluate(({ COLS, ROWS, theme }) => {
-  window.term = new Terminal({ cols: COLS, rows: ROWS, fontFamily: "JetBrains Mono", fontSize: 15, lineHeight: 1.15, theme, cursorBlink: false, cursorInactiveStyle: "none", drawBoldTextInBrightColors: false });
+  window.term = new Terminal({ cols: COLS, rows: ROWS, fontFamily: "JetBrains Mono", fontSize: 15, lineHeight: 1, theme, cursorBlink: false, cursorInactiveStyle: "none", drawBoldTextInBrightColors: false });
   term.open(document.getElementById("t"));
 }, { COLS, ROWS, theme });
 await page.evaluate(() => document.fonts.ready);
