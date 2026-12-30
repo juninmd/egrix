@@ -28,6 +28,7 @@ stops a long scan before the dashboard opens.
 | `1` `2` `3` | everywhere | Summary, Secrets, Egress |
 | `enter` | Summary | open that repository's secrets |
 | `enter` | Secrets, Egress | show the transcript around the finding (`n` / `p` step through sightings) |
+| `tab` | transcript | switch between Readable and Raw; `↑` `↓`, page up and page down scroll |
 | `/` | Secrets, Egress | filter; `esc` clears it |
 | `s` | everywhere | period: all time, 30 days, 7 days |
 | `u` | Summary | repository name or its remote (`github.com/owner/name`) |
@@ -46,6 +47,11 @@ stops a long scan before the dashboard opens.
 The dashboard paints its own dark screen, in 24-bit color when the terminal sets
 `COLORTERM`, and in 256 or 16 colors elsewhere. `NO_COLOR` turns colors off: the
 selected row keeps its `›`.
+
+The transcript opens as **Readable**: who spoke, the tool that ran and its text
+with the original line breaks, the finding highlighted, and records without any
+text folded into one row. **Raw** shows the record of the finding with every
+field, as indented JSON. Both are read-only and redacted.
 
 `M` respects the active filter and period, and says how many secrets and files
 it will touch before doing anything.

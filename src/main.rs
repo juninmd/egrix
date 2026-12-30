@@ -27,6 +27,8 @@ mod guard_setup;
 mod hosts;
 mod model;
 mod paths;
+#[cfg(feature = "tui")]
+mod record;
 mod report;
 mod rotate;
 mod rules;
