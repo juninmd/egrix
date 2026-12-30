@@ -33,7 +33,8 @@ Camadas, de fora para dentro. Uma camada não depende das que estão acima dela.
 | Domínio | `sources.rs` (onde cada agente guarda o histórico), `rules.rs` (regras e redação), `hosts.rs` (vereditos), `guard.rs` (resposta aos hooks e `redact`), `guard_setup.rs` (`--status`, `--install`), `fix.rs` (máscara e undo), `baseline.rs` (arquivo de baseline do time), `context.rs` (trecho redigido, em uma linha por registro), `record.rs` (o mesmo trecho legível e em JSON, para o dashboard), `verify.rs` (pergunta ao provedor), `rotate.rs` (página de rotação de cada provedor), `git.rs` (diretório -> repositório) |
 | Base | `text.rs` (blanks sem mudar offsets), `model.rs`, `state.rs`, `paths.rs` (único que monta caminhos sob o HOME), `time.rs` |
 
-Fora disso: `update.rs` (auto-update com SHA-256), `assets/rules/secrets.toml`
+Fora disso: `install.sh` e `install.ps1` (comandos de instalação do README),
+`update.rs` (auto-update com SHA-256), `assets/rules/secrets.toml`
 (regras embutidas), `assets/guard/` (configs impressas por `guard --print-config`)
 e `tests/` (o binário de ponta a ponta com HOME temporário).
 

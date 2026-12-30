@@ -164,12 +164,21 @@ fn read_capped(reader: impl Read, cap: u64) -> Result<Vec<u8>> {
 fn fetch_latest() -> Result<Release> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let client = agent(Duration::from_secs(15), false);
-    let mut request = client.get(&url).header("Accept", "application/vnd.github+json");
+    let fetch = |token: Option<&str>| {
+        let mut request = client.get(&url).header("Accept", "application/vnd.github+json");
+        if let Some(token) = token {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        request.call().context("cannot reach GitHub releases")
+    };
     let token = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")).ok();
-    if let Some(token) = token.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        request = request.header("Authorization", format!("Bearer {token}"));
+    let token = token.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    let mut response = fetch(token)?;
+    // The token only raises the rate limit. The releases are public, so an
+    // expired or restricted one must not stop updates.
+    if token.is_some() && matches!(response.status().as_u16(), 401 | 403) {
+        response = fetch(None)?;
     }
-    let mut response = request.call().context("cannot reach GitHub releases")?;
     if !response.status().is_success() {
         bail!("GitHub API error: HTTP {}", response.status());
     }
@@ -197,7 +206,8 @@ fn expected_hash(sums: &str, file: &str) -> Option<String> {
 }
 
 /// Downloads the release binary next to `target`, checks its SHA-256 against
-/// `sha256sums.txt`, and swaps it in. Nothing is replaced on a mismatch.
+/// `sha256sums.txt`, runs it once, and swaps it in. Nothing is replaced on a
+/// mismatch, or when the new binary does not start on this system.
 fn install(release: &Release, target: &Path) -> Result<()> {
     let name = asset_name()?;
     let binary =
@@ -228,6 +238,7 @@ fn install(release: &Release, target: &Path) -> Result<()> {
                 }
             },
         )
+        .and_then(|()| check_runs(&temp))
         .and_then(|()| replace(&temp, target));
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
@@ -262,11 +273,33 @@ fn download_to(client: &ureq::Agent, url: &str, declared_size: u64, temp: &Path)
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn replace(temp: &Path, target: &Path) -> Result<()> {
+/// Starts the downloaded binary once. A build this system cannot run, such as
+/// one linked to a newer libc, must never replace a binary that works.
+fn check_runs(binary: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(temp, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::set_permissions(binary, std::fs::Permissions::from_mode(0o755))?;
+    }
+    let mut cmd = std::process::Command::new(binary);
+    cmd.arg("--version").stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: the background check has no console to share.
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd.output().context("the new binary does not start on this system; the current one was kept")?;
+    if !output.status.success() {
+        let reason = String::from_utf8_lossy(&output.stderr);
+        bail!("the new binary does not run on this system; the current one was kept ({})", reason.lines().next().unwrap_or("no output"));
+    }
+    Ok(())
+}
+
+fn replace(temp: &Path, target: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
         std::fs::rename(temp, target).with_context(|| format!("cannot replace {}", target.display()))?;
     }
     #[cfg(windows)]
@@ -508,6 +541,23 @@ mod tests {
         assert!(parse_version("v0.10.0") > parse_version("0.9.9"));
         assert_eq!(parse_version("v1.2.3-rc1"), Some((1, 2, 3)));
         assert_eq!(parse_version("nonsense"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_binary_that_does_not_run_here_is_refused() {
+        let dir = std::env::temp_dir().join(format!("egrix-check-runs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, body).unwrap();
+            path
+        };
+        assert!(check_runs(&script("good", "#!/bin/sh\necho egrix 1.0.0\n")).is_ok());
+        let old_libc = check_runs(&script("libc", "#!/bin/sh\necho \"version GLIBC_2.38 not found\" >&2\nexit 1\n")).unwrap_err();
+        assert!(old_libc.to_string().contains("was kept") && old_libc.to_string().contains("GLIBC_2.38"), "{old_libc}");
+        assert!(check_runs(&script("other", "#!/no/such/loader\n")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
