@@ -215,8 +215,9 @@ repository being scanned, so a cloned project cannot switch detection off.
 ## Updates
 
 egrix checks GitHub releases once a day in a background process and installs a
-newer release, verified against `sha256sums.txt`. The result is announced on the
-next run. Control it with:
+newer release, verified against `sha256sums.txt`. The new binary is started once
+before it replaces the current one; if it does not run on your system, the
+current one stays. The result is announced on the next run. Control it with:
 
 ```bash
 egrix update                 # check and install now

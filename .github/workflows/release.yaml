@@ -278,12 +278,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Linux binaries are static (musl). One linked to the runner's glibc
+          # does not start on older systems, such as Ubuntu 22.04 or Debian 12.
           - name: egrix-linux-x86_64
             os: ubuntu-latest
-            targets: x86_64-unknown-linux-gnu
+            targets: x86_64-unknown-linux-musl
           - name: egrix-linux-aarch64
             os: ubuntu-24.04-arm
-            targets: aarch64-unknown-linux-gnu
+            targets: aarch64-unknown-linux-musl
           # One Intel runner builds both Mac binaries. Arm runners (macos-latest)
           # run out of capacity, and a job that never gets one stops the release.
           - name: egrix-macos
@@ -324,6 +326,10 @@ jobs:
           key: ${{ runner.os }}-${{ matrix.name }}-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-${{ matrix.name }}-cargo-
+
+      - name: Install the musl toolchain
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
 
       - name: Build release binaries
         shell: bash
@@ -469,6 +475,9 @@ jobs:
       run:
         shell: bash
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Update from v0.5.1
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -482,6 +491,41 @@ jobs:
           chmod +x "$bin"
           "$bin" update
           "$bin" --version | grep -F "$VERSION"
+
+      - name: Let the background check update v0.5.1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: .github/scripts/check-auto-update.sh "$ARTIFACT"
+
+  # The commands in the README, on the oldest Linux runner and the other systems.
+  verify-install:
+    needs: [check-version, release]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.check-version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install (Linux and macOS)
+        if: runner.os != 'Windows'
+        run: |
+          sh < install.sh
+          "$HOME/.local/bin/egrix" --version | grep -F "$VERSION"
+      - name: Install (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          if ((egrix --version) -ne "egrix $env:VERSION") { throw 'wrong version' }
 
   # Publishes the same version to crates.io alongside the GitHub release.
   # Prefers OIDC Trusted Publishing (no standing secret); falls back to a

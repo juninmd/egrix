@@ -15,8 +15,16 @@
 </p>
 
 ```sh
-cargo install egrix && egrix
+# Linux and macOS
+curl -fsSL https://raw.githubusercontent.com/juninmd/egrix/main/install.sh | sh
 ```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/juninmd/egrix/main/install.ps1 | iex
+```
+
+Then run `egrix`.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/juninmd/egrix/main/docs/screenshots/tour.gif" alt="A tour of the dashboard: Summary, a repository's secrets, the transcript around a leak and the outside hosts" width="100%">
@@ -104,11 +112,21 @@ secrets with no recognizable format. Transcripts over 50 MB are skipped and coun
 
 ## Install
 
-```sh
-cargo install egrix    # Rust 1.88 or newer
-```
+| System | Command |
+| --- | --- |
+| Linux, macOS | `curl -fsSL https://raw.githubusercontent.com/juninmd/egrix/main/install.sh \| sh` |
+| Windows (PowerShell) | `irm https://raw.githubusercontent.com/juninmd/egrix/main/install.ps1 \| iex` |
+| Any, with Rust 1.88 or newer | `cargo install --locked egrix` |
 
-Or take a prebuilt binary for Linux, macOS or Windows from the
+The scripts ([sh](https://github.com/juninmd/egrix/blob/main/install.sh),
+[PowerShell](https://github.com/juninmd/egrix/blob/main/install.ps1)) download the
+latest release, check its SHA-256 and install it for your user only, without
+`sudo` or administrator rights: in `~/.local/bin`, or
+`%LOCALAPPDATA%\Programs\egrix` on Windows. Set `EGRIX_INSTALL_DIR` to choose
+another directory. egrix then
+[keeps itself up to date](https://github.com/juninmd/egrix/blob/main/docs/reference.md#updates).
+
+You can also take the binary yourself from the
 [releases](https://github.com/juninmd/egrix/releases), with checksums and build
 provenance (`gh attestation verify egrix-linux-x86_64 --repo juninmd/egrix`).
 

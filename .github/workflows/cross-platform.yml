@@ -9,6 +9,9 @@ on:
   pull_request:
     paths:
       - 'src/update.rs'
+      - 'install.sh'
+      - 'install.ps1'
+      - '.github/scripts/**'
       - '.github/workflows/release.yaml'
       - '.github/workflows/cross-platform.yml'
   workflow_dispatch:
@@ -68,3 +71,85 @@ jobs:
           file target/aarch64-apple-darwin/release/egrix | grep arm64
           codesign --verify --verbose target/aarch64-apple-darwin/release/egrix
           target/x86_64-apple-darwin/release/egrix --version
+
+  # The same targets as the release's Linux build, on an older system.
+  linux-binaries:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+      - name: Build, run and reach GitHub
+        env:
+          TARGET: ${{ matrix.target }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          cargo build --release --locked --target "$TARGET"
+          bin="target/$TARGET/release/egrix"
+          file "$bin" | grep static
+          "$bin" --version
+          "$bin" update --check
+          # GitHub answers 401 to a bad token; the check must go on without it.
+          GITHUB_TOKEN=ghp_expired "$bin" update --check
+
+  # The README's install commands and the background update, on every system.
+  install-and-update:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: egrix-linux-x86_64
+          - os: macos-latest
+            artifact: egrix-macos-aarch64
+          - os: windows-latest
+            artifact: egrix-windows-x86_64.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install twice (Linux and macOS)
+        if: runner.os != 'Windows'
+        run: |
+          sh < install.sh
+          sh < install.sh
+          "$HOME/.local/bin/egrix" --version
+      - name: Install twice (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          egrix --version
+          $dir = "$env:LOCALAPPDATA\Programs\egrix"
+          Get-ChildItem $dir
+          $entries = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'
+          if (@($entries -eq $dir).Count -ne 1) { throw "PATH is wrong: $entries" }
+      - name: Install (PowerShell 7)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          egrix --version
+      - name: Background update
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: .github/scripts/check-auto-update.sh "$ARTIFACT"
