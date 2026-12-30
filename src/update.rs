@@ -132,6 +132,7 @@ fn asset_name() -> Result<&'static str> {
         ("linux", "x86_64") => Ok("egrix-linux-x86_64"),
         ("linux", "aarch64") => Ok("egrix-linux-aarch64"),
         ("macos", "aarch64") => Ok("egrix-macos-aarch64"),
+        ("macos", "x86_64") => Ok("egrix-macos-x86_64"),
         ("windows", "x86_64") => Ok("egrix-windows-x86_64.exe"),
         (os, arch) => bail!("no prebuilt binary for {os}-{arch}; use `cargo install --locked egrix`"),
     }
