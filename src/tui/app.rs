@@ -13,6 +13,25 @@ use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 
 pub const PERIODS: [(Option<i64>, &str); 3] = [(None, "all time"), (Some(30), "30 days"), (Some(7), "7 days")];
+/// The key map the help shows.
+pub const KEYS: [(&str, &str); 16] = [
+    ("1 2 3, tab", "switch screen"),
+    ("↑ ↓, j k", "move; page up, page down, home and end jump"),
+    ("enter", "Summary: open the repository. Elsewhere: show the transcript"),
+    ("/", "filter; esc clears it"),
+    ("s", "period: all time, 30 days, 7 days"),
+    ("b", "accept every current finding as the baseline"),
+    ("u", "Summary: name or remote. Secrets: undo the mask on this one"),
+    ("t", "Secrets: mark the credential as rotated"),
+    ("m, M", "Secrets: mask this one, or everything in the list"),
+    ("U", "Secrets: undo every mask in the list"),
+    ("i", "Secrets: mark or unmark a false positive"),
+    ("r", "Secrets: reveal the value, or hide it again"),
+    ("v", "Secrets: ask the provider if the credential still works"),
+    ("g", "Secrets: change the grouping"),
+    ("a, d", "Egress: allow or deny the host"),
+    ("q", "quit"),
+];
 const EXCERPT_RADIUS: usize = 4;
 const MAX_PAGES: usize = 5;
 
@@ -67,8 +86,17 @@ pub enum Pending {
 }
 
 pub enum Modal {
-    Confirm { lines: Vec<String>, label: &'static str, action: Pending },
-    Info { title: &'static str, lines: Vec<String> },
+    Confirm {
+        lines: Vec<String>,
+        label: &'static str,
+        action: Pending,
+    },
+    Info {
+        title: &'static str,
+        lines: Vec<String>,
+    },
+    /// The key map.
+    Keys,
 }
 
 pub struct App {
@@ -568,30 +596,12 @@ impl App {
     }
 
     pub fn help(&mut self) {
-        let rows = [
-            ("1 2 3, tab", "switch screen"),
-            ("↑ ↓, j k", "move; page up, page down, home and end jump"),
-            ("enter", "Summary: open the repository. Elsewhere: show the transcript"),
-            ("/", "filter; esc clears it"),
-            ("s", "period: all time, 30 days, 7 days"),
-            ("b", "accept every current finding as the baseline"),
-            ("u", "Summary: name or remote. Secrets: undo the mask on this one"),
-            ("t", "Secrets: mark the credential as rotated"),
-            ("m, M", "Secrets: mask this one, or everything in the list"),
-            ("U", "Secrets: undo every mask in the list"),
-            ("i", "Secrets: mark or unmark a false positive"),
-            ("r", "Secrets: reveal the value, or hide it again"),
-            ("v", "Secrets: ask the provider if the credential still works"),
-            ("g", "Secrets: change the grouping"),
-            ("a, d", "Egress: allow or deny the host"),
-            ("q", "quit"),
-        ];
-        self.info("Keys", rows.iter().map(|(k, v)| format!("{k:<11} {v}")).collect());
+        self.modal = Some(Modal::Keys);
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::hosts::HostLists;
     use crate::model::{Agent, Location, Progress, Repo};
@@ -624,6 +634,11 @@ mod tests {
             state: State::default(),
         };
         App::new(env, Report { today: 100, secrets, ..Report::default() })
+    }
+
+    /// An app with one open secret in each of `repos` repositories.
+    pub fn sample(dir: &std::path::Path, repos: usize) -> App {
+        app(dir, (0..repos).map(|i| secret(&format!("repo-{i}"), 90, 90)).collect())
     }
 
     #[test]

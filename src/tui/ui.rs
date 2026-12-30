@@ -1,21 +1,24 @@
 //! Drawing. Reads the app, never changes it.
+//!
+//! The look follows opencode's TUI: a dark screen, panels told apart by their
+//! background instead of boxes, one warm accent and a full-width selection.
 
-use super::app::{App, Modal, Tab, View, PERIODS};
+use super::app::{App, Modal, Tab, View, KEYS, PERIODS};
+use super::theme::{self, Depth, ACCENT, BAD, BASE, ELEMENT, GOOD, GROUP, LINE, MUTED, PANEL, TEXT, WARN};
 use crate::model::{Host, Secret, Severity, Verdict};
 use crate::report::{plural, repo_label};
 use crate::verify::Outcome;
 use crate::{fix, guard_setup, time};
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Flex, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap};
 use ratatui::Frame;
 
-const ACCENT: Color = Color::Cyan;
-const BAD: Color = Color::Red;
-const WARN: Color = Color::Yellow;
-const GOOD: Color = Color::Green;
-const DIM: Color = Color::DarkGray;
+/// The wordmark on the loading screen.
+const LOGO: [&str; 3] = ["█▀▀█ █▀▀█ █▀▀ ▀ █ █", "█▀▀▀ ▀▀▀█ █   █ ▄▀▄", "▀▀▀▀ ▀▀▀▀ ▀   ▀ ▀ ▀"];
+/// From this height on, the screen has room for blank rows around things.
+const ROOMY: u16 = 28;
 /// Heading for false positives. Matched as a whole string, never by prefix, so
 /// a repository named `ignored-…` keeps its own findings.
 const IGNORED: &str = "ignored (false positives)";
@@ -24,10 +27,10 @@ fn fg(color: Color) -> Style {
     Style::default().fg(color)
 }
 fn dim(text: impl Into<String>) -> Span<'static> {
-    Span::styled(text.into(), fg(DIM))
+    Span::styled(text.into(), fg(MUTED))
 }
 fn plain(text: impl Into<String>) -> Span<'static> {
-    Span::raw(text.into())
+    Span::styled(text.into(), fg(TEXT))
 }
 fn colored(text: impl Into<String>, color: Color) -> Span<'static> {
     Span::styled(text.into(), fg(color))
@@ -36,13 +39,39 @@ fn bold(text: impl Into<String>, color: Color) -> Span<'static> {
     Span::styled(text.into(), fg(color).add_modifier(Modifier::BOLD))
 }
 fn heading(text: impl Into<String>) -> Line<'static> {
-    Line::from(bold(text.into().to_uppercase(), DIM))
+    Line::from(bold(text, TEXT))
+}
+/// Fill `area` as a raised panel, with a colored bar on its left, and return
+/// the room inside it.
+fn panel(frame: &mut Frame, area: Rect, bar: Color, vertical: u16) -> Rect {
+    let block = Block::new()
+        .borders(Borders::LEFT)
+        .border_type(BorderType::Thick)
+        .border_style(fg(bar))
+        .style(Style::new().bg(PANEL))
+        .padding(Padding::symmetric(1, vertical));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    inner
+}
+/// `line` as the selected row: marked with `›`, so it also shows without
+/// colors, and highlighted across `width` columns.
+fn select(mut line: Line<'static>, width: usize) -> Line<'static> {
+    if let Some(first) = line.spans.first_mut() {
+        if let Some(rest) = first.content.strip_prefix(' ') {
+            first.content = format!("›{rest}").into();
+        }
+    }
+    let used = line.width();
+    line.spans.push(plain(" ".repeat(width.saturating_sub(used))));
+    let style = Style::new().fg(BASE).bg(ACCENT).add_modifier(Modifier::BOLD);
+    line.spans.into_iter().map(|span| span.patch_style(style)).collect()
 }
 fn severity_color(s: Severity) -> Color {
     match s {
         Severity::High => BAD,
         Severity::Medium => WARN,
-        Severity::Low => DIM,
+        Severity::Low => MUTED,
     }
 }
 fn verdict_color(v: Verdict) -> Color {
@@ -64,30 +93,44 @@ fn cell(text: &str, width: usize) -> String {
 
 /// The frame shown while the scan runs, before the dashboard exists.
 pub fn draw_boot(frame: &mut Frame, done: usize, total: usize) {
-    let width = 46u16.min(frame.area().width.saturating_sub(2));
-    let [_, middle, _] = Layout::vertical([Constraint::Fill(1), Constraint::Length(5), Constraint::Fill(1)]).areas(frame.area());
-    let [middle] = Layout::horizontal([Constraint::Length(width)]).flex(ratatui::layout::Flex::Center).areas(middle);
-    let filled = (done * 20).checked_div(total).unwrap_or(0).min(20);
-    let bar = format!("{}{}", "#".repeat(filled), "-".repeat(20 - filled));
-    let lines = vec![
-        Line::from(bold(" egrix ", ACCENT)),
+    frame.render_widget(Block::new().style(Style::new().bg(BASE)), frame.area());
+    let [middle] = Layout::vertical([Constraint::Length(8)]).flex(Flex::Center).areas(frame.area());
+    let filled = (done * 28).checked_div(total).unwrap_or(0).min(28);
+    let mut lines: Vec<Line> = LOGO.iter().map(|row| Line::from(bold(*row, ACCENT))).collect();
+    lines.extend([
         Line::default(),
-        Line::from(plain(if total == 0 {
-            "Looking for agent transcripts…".to_string()
+        Line::from(vec![colored("■".repeat(filled), ACCENT), colored("·".repeat(28 - filled), LINE)]),
+        Line::from(if total == 0 {
+            plain("Looking for agent transcripts…")
         } else {
-            format!("[{bar}]  reading {done} of {total}")
-        })),
-        Line::from(dim("q or ctrl-c stops")),
-    ];
-    let block = Block::default().borders(Borders::ALL).border_style(fg(DIM));
-    frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center).block(block), middle);
+            plain(format!("reading {done} of {total} transcripts"))
+        }),
+        Line::default(),
+        Line::from(vec![plain("q"), dim(" or "), plain("ctrl-c"), dim(" stops")]),
+    ]);
+    frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), middle);
+    theme::adapt(frame.buffer_mut(), theme::depth());
 }
 
 pub fn draw(frame: &mut Frame, app: &App) {
-    let filter_rows = u16::from(app.typing || app.is_filtered());
-    let [header, body, filter, keys] =
-        Layout::vertical([Constraint::Length(2), Constraint::Min(3), Constraint::Length(filter_rows), Constraint::Length(1)])
-            .areas(frame.area());
+    draw_screen(frame, app);
+    theme::adapt(frame.buffer_mut(), theme::depth());
+}
+
+fn draw_screen(frame: &mut Frame, app: &App) {
+    frame.render_widget(Block::new().style(Style::new().bg(BASE).fg(TEXT)), frame.area());
+    let area = frame.area();
+    let roomy = u16::from(area.height >= ROOMY);
+    let area = area.inner(Margin { horizontal: u16::from(area.width >= 100), vertical: roomy });
+    let filter_rows = if app.typing || app.is_filtered() { 1 + roomy } else { 0 };
+    let [header, body, filter, _, keys] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Min(3),
+        Constraint::Length(filter_rows),
+        Constraint::Length(roomy),
+        Constraint::Length(1),
+    ])
+    .areas(area);
 
     draw_header(frame, app, header);
     match (&app.view, app.tab) {
@@ -97,17 +140,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
         (None, Tab::Egress) => draw_egress(frame, app, body),
     }
     if filter_rows > 0 {
-        let cursor = if app.typing { "█" } else { "" };
-        let hint = if app.typing { "  enter keeps it, esc clears it" } else { "  esc clears it" };
-        let mut spans = Vec::new();
-        if let Some(repo) = &app.repo {
-            spans.extend([bold(" repository: ", WARN), plain(repo.clone()), plain(" ")]);
-        }
-        if app.typing || !app.filter.is_empty() {
-            spans.extend([bold(" filter: ", WARN), plain(format!("{}{cursor}", app.filter))]);
-        }
-        spans.push(dim(hint));
-        frame.render_widget(Paragraph::new(Line::from(spans)), filter);
+        let [row] = Layout::vertical([Constraint::Length(1)]).flex(Flex::End).areas(filter);
+        draw_filter(frame, app, row);
     }
     draw_keys(frame, app, keys);
     if let Some(modal) = &app.modal {
@@ -115,22 +149,38 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
 }
 
+/// What narrows the lists, drawn like an input field.
+fn draw_filter(frame: &mut Frame, app: &App, area: Rect) {
+    let mut spans = vec![colored("┃ ", ACCENT)];
+    if let Some(repo) = &app.repo {
+        spans.extend([dim("repository "), bold(repo.clone(), TEXT), plain("  ")]);
+    }
+    if app.typing || !app.filter.is_empty() {
+        spans.extend([dim("filter "), bold(app.filter.clone(), TEXT)]);
+        spans.push(colored(if app.typing { "█  " } else { "  " }, ACCENT));
+    }
+    if app.typing {
+        spans.extend([plain("enter"), dim(" keeps it  ")]);
+    }
+    spans.extend([plain("esc"), dim(" clears it")]);
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(Style::new().bg(ELEMENT)), area);
+}
+
 fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     let mut spans = vec![bold(" egrix ", ACCENT), plain(" ")];
     for (i, tab) in Tab::ALL.iter().enumerate() {
-        let label = format!(" {} {} ", i + 1, tab.title());
-        spans.push(if *tab == app.tab {
-            Span::styled(label, Style::default().fg(Color::Black).bg(ACCENT).add_modifier(Modifier::BOLD))
+        if *tab == app.tab {
+            let style = Style::new().fg(BASE).bg(ACCENT).add_modifier(Modifier::BOLD);
+            spans.push(Span::styled(format!(" {} {} ", i + 1, tab.title()), style));
         } else {
-            plain(label)
-        });
+            spans.extend([dim(format!(" {} ", i + 1)), plain(format!("{} ", tab.title()))]);
+        }
     }
     let room = (area.width as usize).saturating_sub(width(&spans));
     let status = header_status(app.open_secrets().count(), app.flagged_hosts().count(), PERIODS[app.period].1, room);
     let [left, right] = Layout::horizontal([Constraint::Min(10), Constraint::Length(width(&status) as u16)]).areas(area);
-    let block = Block::default().borders(Borders::BOTTOM).border_style(fg(DIM));
-    frame.render_widget(Paragraph::new(Line::from(spans)).block(block.clone()), left);
-    frame.render_widget(Paragraph::new(Line::from(status)).block(block), right);
+    frame.render_widget(Paragraph::new(Line::from(spans)), left);
+    frame.render_widget(Paragraph::new(Line::from(status)), right);
 }
 
 fn width(spans: &[Span]) -> usize {
@@ -171,25 +221,37 @@ fn fit_keys<'a>(mut keys: Vec<(&'a str, &'a str)>, room: usize) -> Vec<(&'a str,
 
 /// A scrolling list: `lines` with the line at `selected` highlighted and kept
 /// in view.
-fn draw_list(frame: &mut Frame, area: Rect, title: String, mut lines: Vec<Line<'static>>, selected: Option<usize>, empty: &str) {
-    let inner = Rect { x: area.x + 1, y: area.y, width: area.width.saturating_sub(2), height: area.height };
-    let [head, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
-    frame.render_widget(Paragraph::new(heading(title)), head);
+fn draw_list(
+    frame: &mut Frame,
+    area: Rect,
+    title: Vec<Span<'static>>,
+    mut lines: Vec<Line<'static>>,
+    selected: Option<usize>,
+    empty: &str,
+) {
+    let inner = area.inner(Margin { horizontal: 1, vertical: 0 });
+    let head_rows = 1 + u16::from(frame.area().height >= ROOMY);
+    let [head, list] = Layout::vertical([Constraint::Length(head_rows), Constraint::Min(1)]).areas(inner);
+    frame.render_widget(Paragraph::new(Line::from(title)), head);
     if lines.is_empty() {
         frame.render_widget(Paragraph::new(dim(empty.to_string())), list);
         return;
     }
     if let Some(i) = selected {
-        lines[i] = std::mem::take(&mut lines[i]).patch_style(Style::default().add_modifier(Modifier::REVERSED));
+        lines[i] = select(std::mem::take(&mut lines[i]), list.width as usize);
     }
     let height = list.height as usize;
     let scroll = selected.map_or(0, |i| i.saturating_sub(height.saturating_sub(2)));
     frame.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)), list);
 }
 
-fn draw_detail(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
-    let block = Block::default().borders(Borders::LEFT).border_style(fg(DIM)).padding(ratatui::widgets::Padding::horizontal(1));
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(block), area);
+fn draw_detail(frame: &mut Frame, area: Rect, bar: Color, mut lines: Vec<Line<'static>>) {
+    let roomy = frame.area().height >= ROOMY;
+    let inner = panel(frame, area, bar, u16::from(roomy));
+    if roomy && lines.len() > 1 {
+        lines.insert(1, Line::default());
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
 fn field(key: &str, value: Vec<Span<'static>>) -> Line<'static> {
@@ -200,15 +262,29 @@ fn field(key: &str, value: Vec<Span<'static>>) -> Line<'static> {
 
 fn split(area: Rect) -> [Rect; 2] {
     if area.width < 90 {
-        Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(area)
+        Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(area)
     } else {
         Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)]).areas(area)
     }
 }
 
-/// How many rows `lines` take once wrapped to `width` columns.
+/// How many rows `lines` take once wrapped at words to `width` columns.
 fn screen_rows(lines: &[Line], width: usize) -> usize {
-    lines.iter().map(|l| l.width().div_ceil(width.max(1)).max(1)).sum()
+    let width = width.max(1);
+    let rows = |line: &Line| {
+        let (mut rows, mut used) = (1, 0);
+        for word in line.to_string().split_inclusive(' ') {
+            let (full, bare) = (word.chars().count(), word.trim_end().chars().count());
+            if used > 0 && used + bare > width {
+                rows += 1;
+                used = 0;
+            }
+            rows += bare.saturating_sub(1) / width;
+            used += if bare > width { full % width } else { full };
+        }
+        rows
+    };
+    lines.iter().map(rows).sum()
 }
 
 /// `path` cut into pieces of at most `room` characters, after a `/` or a `-`
@@ -227,88 +303,162 @@ fn path_pieces(path: &str, room: usize) -> Vec<String> {
 }
 
 fn draw_summary(frame: &mut Frame, app: &App, area: Rect) {
-    let r = &app.report;
-    let secrets: Vec<&Secret> = app.secrets_in_period().collect();
-    let live = |f: fn(&&&Secret) -> bool| secrets.iter().filter(|s| !s.progress.ignored).filter(f).count();
-    let (unrotated, unmasked) = (live(|s| !s.progress.rotated), live(|s| !s.progress.masked));
-    let valid = live(|s| s.is_open() && s.is_live());
-    let count = |v: Verdict| app.hosts_in_period().filter(|h| h.verdict == v).count();
-    let agents: Vec<&str> = r.agents.iter().map(|a| a.name()).collect();
-    let stat = |label: &str, value: String, color: Color| Line::from(vec![dim(cell(label, 30)), colored(value, color)]);
-    let level = |n: usize, bad: Color| if n > 0 { bad } else { GOOD };
-
-    let mut lines = vec![
-        heading(format!("Last scan · {} · period: {}", time::format(r.today), PERIODS[app.period].1)),
-        stat("files read", r.scanned_files.to_string(), Color::Reset),
-        stat("files over 50 MB, not read", r.skipped_files.to_string(), level(r.skipped_files, WARN)),
-        stat("agents", if agents.is_empty() { "none found".into() } else { agents.join(" ") }, Color::Reset),
-        stat("open secrets", app.open_secrets().count().to_string(), level(app.open_secrets().count(), BAD)),
-        stat("credential not rotated", unrotated.to_string(), level(unrotated, BAD)),
-        stat("still valid at the provider", valid.to_string(), level(valid, BAD)),
-        stat("history not masked", unmasked.to_string(), level(unmasked, WARN)),
-        stat("backups of resolved secrets", r.resolved_backups.to_string(), level(r.resolved_backups, WARN)),
-        stat("ignored (false positives)", secrets.iter().filter(|s| s.progress.ignored).count().to_string(), Color::Reset),
-        Line::from({
-            let mut spans = vec![dim(cell("guard (egrix guard --status)", 30))];
-            if app.guard.is_empty() {
-                spans.push(dim("no agent config found"));
-            }
-            for (i, (name, status)) in app.guard.iter().enumerate() {
-                let color = match status {
-                    guard_setup::Status::On => GOOD,
-                    guard_setup::Status::Partial(_) => WARN,
-                    _ => BAD,
-                };
-                spans.push(plain(format!("{}{name} ", if i > 0 { " " } else { "" })));
-                spans.push(colored(status.label(), color));
-            }
-            spans
-        }),
-        stat("flagged hosts", count(Verdict::Flagged).to_string(), level(count(Verdict::Flagged), BAD)),
-        stat("unknown hosts", count(Verdict::Unknown).to_string(), level(count(Verdict::Unknown), WARN)),
-        Line::default(),
-        heading("By repository"),
+    let secrets: Vec<&Secret> = app.secrets_in_period().filter(|s| !s.progress.ignored).collect();
+    let unrotated = secrets.iter().filter(|s| !s.progress.rotated).count();
+    let unmasked = secrets.iter().filter(|s| !s.progress.masked).count();
+    let cards = [
+        (app.open_secrets().count(), "open secrets", BAD),
+        (unrotated, "not rotated", BAD),
+        (unmasked, "not masked", WARN),
+        (app.flagged_hosts().count(), "flagged hosts", BAD),
     ];
-    let rows = app.repos();
-    let title = if app.show_remote { "repository (remote)" } else { "repository (name)" };
-    // Wide enough for the column title too, so it is never cut to `repository …`.
-    let longest = rows.iter().map(|r| r.label.chars().count()).max().unwrap_or(0).max(title.chars().count());
-    let width = longest.min((area.width as usize).saturating_sub(40)).max(10);
-    lines.push(Line::from(vec![dim(cell(title, width + 2)), dim("   open   high  flagged  unknown")]));
-    let first_row = lines.len();
-    for row in &rows {
-        let num = |n: usize, w: usize, color: Color| colored(format!("{n:>w$}"), if n > 0 { color } else { DIM });
-        lines.push(Line::from(vec![
-            plain(cell(&row.label, width + 2)),
-            num(row.open, 7, BAD),
-            num(row.high, 7, BAD),
-            num(row.flagged, 9, BAD),
-            num(row.unknown, 9, WARN),
-        ]));
-    }
-    lines.push(Line::default());
-    lines.push(if r.scanned_files == 0 {
-        Line::from(dim("No agent history found on this machine."))
-    } else if app.open_secrets().next().is_some() {
-        Line::from(vec![
-            bold("Next: ", Color::Reset),
-            colored("enter", ACCENT),
-            dim(" on a repository opens its secrets. Rotate the credentials, then mask the history."),
-        ])
+    let pad = u16::from(area.height >= ROOMY - 6);
+    let gap = Constraint::Length(1);
+    let main = if area.width < 110 {
+        let facts = scan_facts(app);
+        let rows = screen_rows(&facts, (area.width as usize).saturating_sub(3)) as u16;
+        // The repositories come first when there is no room for both.
+        let rows = if area.height >= rows + 10 { rows } else { 0 };
+        let [main, _, side] = Layout::vertical([Constraint::Min(3), Constraint::Length(rows.min(1)), Constraint::Length(rows)]).areas(area);
+        if rows > 0 {
+            let inner = panel(frame, side, LINE, 0);
+            frame.render_widget(Paragraph::new(facts).wrap(Wrap { trim: false }), inner);
+        }
+        main
     } else {
-        Line::from(dim("No open secrets. Review the unknown hosts on the Egress screen."))
-    });
+        let [main, _, side] = Layout::horizontal([Constraint::Fill(1), gap, Constraint::Length(38)]).areas(area);
+        draw_scan(frame, app, side, pad);
+        main
+    };
+    let [top, _, repos] = Layout::vertical([Constraint::Length(2 + 2 * pad), gap, Constraint::Min(1)]).areas(main);
+    let slots: [Rect; 4] = Layout::horizontal([Constraint::Fill(1); 4]).spacing(1).areas(top);
+    for ((n, label, color), slot) in cards.into_iter().zip(slots) {
+        let color = if n > 0 { color } else { GOOD };
+        let inner = panel(frame, slot, color, pad);
+        frame.render_widget(Paragraph::new(vec![Line::from(bold(n.to_string(), color)), Line::from(dim(label))]), inner);
+    }
+    draw_repos(frame, app, repos);
+}
 
-    let inner = Rect { x: area.x + 1, y: area.y, width: area.width.saturating_sub(2), height: area.height };
+/// The scan's numbers that are not on a card: label, value, color.
+fn scan_numbers(app: &App) -> [(&'static str, usize, Color); 6] {
+    let r = &app.report;
+    let level = |n: usize, bad: Color| if n > 0 { bad } else { GOOD };
+    let live = app.secrets_in_period().filter(|s| !s.progress.ignored && s.is_open() && s.is_live()).count();
+    let ignored = app.secrets_in_period().filter(|s| s.progress.ignored).count();
+    let unknown = app.hosts_in_period().filter(|h| h.verdict == Verdict::Unknown).count();
+    [
+        ("files read", r.scanned_files, TEXT),
+        ("over 50 MB, not read", r.skipped_files, level(r.skipped_files, WARN)),
+        ("still valid at provider", live, level(live, BAD)),
+        ("backups of resolved", r.resolved_backups, level(r.resolved_backups, WARN)),
+        ("ignored", ignored, TEXT),
+        ("unknown hosts", unknown, level(unknown, WARN)),
+    ]
+}
+
+fn agent_names(app: &App) -> String {
+    let agents: Vec<&str> = app.report.agents.iter().map(|a| a.name()).collect();
+    if agents.is_empty() {
+        "none found".into()
+    } else {
+        agents.join(" ")
+    }
+}
+
+fn guard_color(status: &guard_setup::Status) -> Color {
+    match status {
+        guard_setup::Status::On => GOOD,
+        guard_setup::Status::Partial(_) => WARN,
+        _ => BAD,
+    }
+}
+
+/// The scan in a few wrapped lines, for narrow terminals.
+fn scan_facts(app: &App) -> Vec<Line<'static>> {
+    let mut numbers = vec![];
+    for (label, n, color) in scan_numbers(app) {
+        numbers.extend([dim(format!("{label} ")), colored(n.to_string(), color), plain("  ")]);
+    }
+    let mut guard = vec![dim("guard ")];
+    if app.guard.is_empty() {
+        guard.push(dim("no agent config found"));
+    }
+    for (name, status) in &app.guard {
+        guard.extend([plain(format!("{name} ")), colored(status.label(), guard_color(status)), plain("  ")]);
+    }
+    let when = format!("{} · {}", time::format(app.report.today), PERIODS[app.period].1);
+    vec![
+        Line::from(vec![bold("Last scan ", TEXT), dim(when), dim("  agents "), plain(agent_names(app))]),
+        Line::from(numbers),
+        Line::from(guard),
+    ]
+}
+
+/// The scan as a sidebar, for wide terminals.
+fn draw_scan(frame: &mut Frame, app: &App, area: Rect, pad: u16) {
+    let row = |label: &str, value: Span<'static>| Line::from(vec![dim(cell(label, 25)), value]);
+    let mut lines =
+        vec![heading("Last scan"), row("date", plain(time::format(app.report.today))), row("period", plain(PERIODS[app.period].1))];
+    lines.extend(scan_numbers(app).into_iter().map(|(label, n, color)| row(label, colored(n.to_string(), color))));
+    lines.extend([Line::default(), heading("Agents"), Line::from(plain(agent_names(app)))]);
+    lines.extend([Line::default(), Line::from(vec![bold("Guard", TEXT), dim("  egrix guard --status")])]);
+    if app.guard.is_empty() {
+        lines.push(Line::from(dim("no agent config found")));
+    }
+    lines.extend(app.guard.iter().map(|(name, status)| {
+        let color = guard_color(status);
+        Line::from(vec![colored("• ", color), plain(format!("{name} ")), colored(status.label(), color)])
+    }));
+    let inner = panel(frame, area, LINE, pad);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+fn draw_repos(frame: &mut Frame, app: &App, area: Rect) {
+    let inner = area.inner(Margin { horizontal: 1, vertical: 0 });
+    let head_rows = 1 + u16::from(frame.area().height >= ROOMY);
+    let [head, list] = Layout::vertical([Constraint::Length(head_rows), Constraint::Min(1)]).areas(inner);
+    let rows = app.repos();
+    let title = if app.show_remote { "Repository (remote)" } else { "Repository (name)" };
+    // The numbers line up at the right edge, unless that is too far to follow.
+    let longest = rows.iter().map(|r| r.label.chars().count()).max().unwrap_or(0).max(title.chars().count());
+    let width = (inner.width as usize).saturating_sub(36).min(longest.max(60)).max(10);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![bold(cell(&format!(" {title}"), width + 3), TEXT), dim("   open   high  flagged  unknown")])),
+        head,
+    );
+    let mut lines: Vec<Line> = rows
+        .iter()
+        .map(|row| {
+            let num = |n: usize, w: usize, color: Color| colored(format!("{n:>w$}"), if n > 0 { color } else { MUTED });
+            Line::from(vec![
+                plain(format!(" {}", cell(&row.label, width + 2))),
+                num(row.open, 7, BAD),
+                num(row.high, 7, BAD),
+                num(row.flagged, 9, BAD),
+                num(row.unknown, 9, WARN),
+            ])
+        })
+        .collect();
+    if !rows.is_empty() {
+        lines.push(Line::default());
+    }
+    lines.push(if app.report.scanned_files == 0 {
+        Line::from(dim(" No agent history found on this machine."))
+    } else if app.open_secrets().next().is_some() {
+        Line::from(vec![bold(" ● Next ", WARN), plain("enter"), dim(" opens the secrets. Rotate the credentials, then mask them.")])
+    } else {
+        Line::from(vec![bold(" ● ", GOOD), dim("No open secrets. Review the unknown hosts on the Egress screen.")])
+    });
     let mut scroll = 0;
     if !rows.is_empty() {
-        let i = first_row + app.cursor();
-        lines[i] = std::mem::take(&mut lines[i]).patch_style(Style::default().add_modifier(Modifier::REVERSED));
+        let i = app.cursor();
+        lines[i] = select(std::mem::take(&mut lines[i]), list.width as usize);
         // Keep the selected row in view, and the next step with the last one.
-        let last = if app.cursor() + 1 == rows.len() { lines.len() } else { i + 1 };
-        scroll = screen_rows(&lines[..last], inner.width as usize).saturating_sub(inner.height as usize);
+        let last = if i + 1 == rows.len() { lines.len() } else { i + 1 };
+        scroll = screen_rows(&lines[..last], list.width as usize).saturating_sub(list.height as usize).min(i);
     }
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((scroll as u16, 0)), inner);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((scroll as u16, 0)), list);
 }
 
 fn draw_secrets(frame: &mut Frame, app: &App, area: Rect) {
@@ -328,7 +478,7 @@ fn draw_secrets(frame: &mut Frame, app: &App, area: Rect) {
                 }
             });
             lines.push(Line::from(vec![
-                bold(key.clone(), if s.progress.ignored { DIM } else { ACCENT }),
+                bold(key.clone(), if s.progress.ignored { MUTED } else { GROUP }),
                 dim(format!(" ({})", members.count())),
             ]));
             last = Some(key);
@@ -337,18 +487,18 @@ fn draw_secrets(frame: &mut Frame, app: &App, area: Rect) {
             selected = Some(lines.len());
         }
         let (glyph, color) = if s.progress.ignored {
-            ("–", DIM)
+            ("–", MUTED)
         } else if !s.is_open() {
             ("✓", GOOD)
         } else {
             (s.severity.glyph(), severity_color(s.severity))
         };
-        let body = if s.is_open() { Color::Reset } else { DIM };
+        let body = if s.is_open() { TEXT } else { MUTED };
         lines.push(Line::from(vec![
             colored(format!(" {glyph} "), color),
             colored(cell(&s.rule, 26), body),
-            colored("t", if s.progress.rotated { GOOD } else { DIM }),
-            colored("m ", if s.progress.masked { GOOD } else { DIM }),
+            colored("t", if s.progress.rotated { GOOD } else { MUTED }),
+            colored("m ", if s.progress.masked { GOOD } else { MUTED }),
             dim(cell(app.display_value(s), 30)),
             dim(format!(
                 " {}",
@@ -359,23 +509,22 @@ fn draw_secrets(frame: &mut Frame, app: &App, area: Rect) {
     draw_list(
         frame,
         list,
-        format!("Secrets by {} · t rotated · m masked", app.group.name()),
+        vec![bold(format!("Secrets by {}", app.group.name()), TEXT), dim("  t rotated  m masked")],
         lines,
         selected,
         "Nothing matches this filter and period.",
     );
 
-    let Some(s) = app.selected_secret() else { return draw_detail(frame, detail, vec![heading("Detail")]) };
+    let Some(s) = app.selected_secret() else { return draw_detail(frame, detail, LINE, vec![heading("Detail")]) };
     let loc = &s.location;
     let revealed = app.revealed.contains(&s.id);
     let mut lines = vec![
-        heading("Detail"),
-        field("rule", vec![plain(s.rule.clone())]),
+        heading(s.rule.clone()),
         field("severity", vec![colored(format!("{} {}", s.severity.glyph(), s.severity.name()), severity_color(s.severity))]),
         field(
             "value",
             vec![
-                colored(app.display_value(s).to_string(), if revealed { BAD } else { Color::Reset }),
+                colored(app.display_value(s).to_string(), if revealed { BAD } else { TEXT }),
                 dim(match (s.value.is_some(), revealed) {
                     (false, _) => "",
                     (true, false) => "  r reveals",
@@ -393,7 +542,7 @@ fn draw_secrets(frame: &mut Frame, app: &App, area: Rect) {
             ],
         ),
     ];
-    // The pane's border, padding and field name take 15 columns.
+    // The panel's bar, padding and field name take 15 columns.
     let path = format!("{}:{}", app.env.paths.tilde(&loc.file), loc.line);
     let pieces = path_pieces(&path, (detail.width as usize).saturating_sub(15));
     lines.extend(pieces.into_iter().enumerate().map(|(i, piece)| field(if i == 0 { "file" } else { "" }, vec![plain(piece)])));
@@ -417,13 +566,13 @@ fn draw_secrets(frame: &mut Frame, app: &App, area: Rect) {
     } else {
         let step = |done: bool, text: &str, key: &str| {
             Line::from(vec![
-                colored(format!("[{}] {text} ", if done { "x" } else { " " }), if done { GOOD } else { Color::Reset }),
+                colored(format!("[{}] {text} ", if done { "✓" } else { " " }), if done { GOOD } else { TEXT }),
                 colored(key.to_string(), ACCENT),
             ])
         };
         if s.rotation_confirmed() {
             let by = s.check.as_ref().map_or_else(String::new, |c| format!(" by {}", c.provider));
-            lines.push(Line::from(vec![colored(format!("[x] 1. Rotated: confirmed{by} "), GOOD), colored("t", ACCENT)]));
+            lines.push(Line::from(vec![colored(format!("[✓] 1. Rotated: confirmed{by} "), GOOD), colored("t", ACCENT)]));
         } else {
             lines.push(step(s.progress.rotated, "1. Rotate the credential at the provider", "t"));
         }
@@ -441,7 +590,8 @@ fn draw_secrets(frame: &mut Frame, app: &App, area: Rect) {
             _ => vec![colored("enter", ACCENT), dim(" shows the transcript. "), colored("i", ACCENT), dim(" marks a false positive.")],
         }));
     }
-    draw_detail(frame, detail, lines);
+    let bar = if s.is_open() { severity_color(s.severity) } else { GOOD };
+    draw_detail(frame, detail, if s.progress.ignored { LINE } else { bar }, lines);
 }
 
 /// What the provider said about a secret, or how to ask it.
@@ -456,7 +606,7 @@ fn validity(app: &App, s: &Secret) -> Vec<Span<'static>> {
                 Outcome::Valid => BAD,
                 Outcome::Invalid => GOOD,
                 Outcome::Unknown(_) => WARN,
-                Outcome::Unsupported => DIM,
+                Outcome::Unsupported => MUTED,
             };
             vec![bold(outcome.label(), color), dim(format!("  {}", outcome.describe(provider)))]
         }
@@ -499,9 +649,9 @@ fn draw_egress(frame: &mut Frame, app: &App, area: Rect) {
             dim(format!("{:>5}x  {}", h.occurrences, h.repo_name())),
         ]));
     }
-    draw_list(frame, list, "External destinations".into(), lines, selected, "No hosts match this filter and period.");
+    draw_list(frame, list, vec![bold("External destinations", TEXT)], lines, selected, "No hosts match this filter and period.");
 
-    let Some(h) = app.selected_host() else { return draw_detail(frame, detail, vec![heading("Detail")]) };
+    let Some(h) = app.selected_host() else { return draw_detail(frame, detail, LINE, vec![heading("Detail")]) };
     let key = |k: &str| colored(k.to_string(), ACCENT);
     let advice = match h.verdict {
         Verdict::Unknown => vec![
@@ -514,14 +664,13 @@ fn draw_egress(frame: &mut Frame, app: &App, area: Rect) {
         Verdict::Flagged => vec![key("enter"), dim(" shows what was sent or fetched. "), key("a"), dim(" if it is a false positive.")],
         Verdict::Allowed => vec![dim("Allowed. "), key("d"), dim(" flags it instead.")],
     };
-    draw_detail(frame, detail, host_detail(h, app, advice));
+    draw_detail(frame, detail, verdict_color(h.verdict), host_detail(h, app, advice));
 }
 
 fn host_detail(h: &Host, app: &App, advice: Vec<Span<'static>>) -> Vec<Line<'static>> {
     let agents: std::collections::BTreeSet<&str> = h.locations.iter().map(|l| l.agent.name()).collect();
     vec![
-        heading("Detail"),
-        field("host", vec![plain(h.host.clone())]),
+        heading(h.host.clone()),
         field("verdict", vec![colored(format!("{} {}", h.verdict.glyph(), h.verdict.name()), verdict_color(h.verdict))]),
         field("reason", vec![plain(h.reason.clone())]),
         field("occurrences", vec![plain(h.occurrences.to_string())]),
@@ -546,10 +695,11 @@ fn highlight_range(text: &str, needle: &str) -> Option<(usize, usize)> {
 }
 
 fn draw_view(frame: &mut Frame, view: &View, area: Rect) {
-    let inner = Rect { x: area.x + 1, y: area.y, width: area.width.saturating_sub(2), height: area.height };
+    let inner = panel(frame, area, WARN, u16::from(frame.area().height >= ROOMY));
     let shown = view.pages.len();
     let more = if view.total > shown { format!(" (of {} in total)", view.total) } else { String::new() };
-    let mut lines = vec![heading(format!("Transcript · {} · sighting {} of {shown}{more}", view.title, view.page + 1))];
+    let mut lines =
+        vec![Line::from(vec![bold(view.title.clone(), TEXT), dim(format!("  transcript, sighting {} of {shown}{more}", view.page + 1))])];
     let Some(page) = view.pages.get(view.page) else {
         lines.push(Line::from(dim("The transcript file can no longer be read.")));
         return frame.render_widget(Paragraph::new(lines), inner);
@@ -557,11 +707,12 @@ fn draw_view(frame: &mut Frame, view: &View, area: Rect) {
     lines.push(Line::from(dim(page.header.clone())));
     lines.push(Line::default());
     for l in &page.lines {
-        let mut spans = vec![dim(format!("{:>6}  {} ", l.number, cell(&l.role, 10)))];
+        let (number, role) = if l.hit { (WARN, TEXT) } else { (LINE, MUTED) };
+        let mut spans = vec![colored(format!("{:>6}  ", l.number), number), colored(format!("{} ", cell(&l.role, 10)), role)];
         let range = highlight_range(&l.text, &view.needle);
         if let Some((at, end)) = range {
             spans.push(plain(l.text[..at].to_string()));
-            spans.push(Span::styled(l.text[at..end].to_string(), Style::default().fg(Color::Black).bg(WARN)));
+            spans.push(Span::styled(l.text[at..end].to_string(), Style::new().fg(BASE).bg(WARN)));
             spans.push(plain(l.text[end..].to_string()));
         } else {
             spans.push(if l.hit { plain(l.text.clone()) } else { dim(l.text.clone()) });
@@ -603,37 +754,64 @@ fn draw_keys(frame: &mut Frame, app: &App, area: Rect) {
     };
     let mut spans = vec![plain(" ")];
     for (key, label) in fit_keys(keys, area.width as usize) {
-        spans.push(bold(key, ACCENT));
+        spans.push(bold(key, TEXT));
         spans.push(dim(format!(" {label}  ")));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn draw_modal(frame: &mut Frame, modal: &Modal) {
-    let (title, lines, footer) = match modal {
-        Modal::Confirm { lines, label, .. } => (" Confirm ".to_string(), lines, format!("enter {label}   esc cancel")),
-        Modal::Info { title, lines } => (format!(" {title} "), lines, "esc close".to_string()),
+    let (title, body, action) = match modal {
+        Modal::Confirm { lines, label, .. } => ("Confirm", lines.iter().map(|l| Line::from(plain(l.clone()))).collect(), Some(*label)),
+        Modal::Info { title, lines } => (*title, lines.iter().map(|l| Line::from(plain(l.clone()))).collect::<Vec<_>>(), None),
+        Modal::Keys => ("Keys", KEYS.iter().map(|(k, v)| Line::from(vec![bold(cell(k, 12), ACCENT), dim(*v)])).collect(), None),
     };
+    // Everything behind the dialog fades.
     let area = frame.area();
-    let width = (lines.iter().map(|l| l.chars().count()).max().unwrap_or(20).max(footer.len()) as u16 + 4)
-        .min(area.width.saturating_sub(4))
-        .max(24);
-    let wrapped: u16 = lines.iter().map(|l| (l.chars().count() as u16 / width.saturating_sub(4).max(1)) + 1).sum();
-    let height = (wrapped + 4).min(area.height.saturating_sub(2));
-    let rect =
-        Rect { x: area.x + (area.width.saturating_sub(width)) / 2, y: area.y + (area.height.saturating_sub(height)) / 2, width, height };
-    let mut text: Vec<Line> = lines.iter().map(|l| Line::from(plain(l.clone()))).collect();
-    text.push(Line::default());
-    text.push(Line::from(colored(footer, ACCENT)));
-    let block =
-        Block::default().borders(Borders::ALL).border_style(fg(ACCENT)).title(title).padding(ratatui::widgets::Padding::horizontal(1));
+    frame.buffer_mut().set_style(area, Style::new().fg(LINE).bg(BASE).remove_modifier(Modifier::BOLD));
+
+    let widest = body.iter().map(Line::width).max().unwrap_or(0).max(title.len() + 8).max(24) as u16;
+    let width = (widest + 4).min(area.width.saturating_sub(4));
+    let pad = u16::from(area.height >= ROOMY || theme::depth() == Depth::Basic);
+    let footer = if action.is_some() { 2 } else { 0 };
+    let rows = screen_rows(&body, width.saturating_sub(4) as usize) as u16;
+    let text = Paragraph::new(body).wrap(Wrap { trim: false });
+    let height = (rows + 2 + footer + 2 * pad).min(area.height);
+    let [rect] = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center).areas(area);
+    let [rect] = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center).areas(rect);
+    // Without background colors, only a border sets the dialog apart.
+    let block = if theme::depth() == Depth::Basic {
+        Block::bordered().border_style(fg(ACCENT)).padding(Padding::horizontal(1))
+    } else {
+        Block::new().padding(Padding::symmetric(2, pad))
+    };
+    let block = block.style(Style::new().bg(PANEL));
+    let inner = block.inner(rect);
     frame.render_widget(Clear, rect);
-    frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block), rect);
+    frame.render_widget(block, rect);
+    let [head, _, middle, _, foot] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(footer / 2),
+        Constraint::Length(footer / 2),
+    ])
+    .areas(inner);
+    let esc = if action.is_some() { "esc cancel" } else { "esc" };
+    frame.render_widget(Paragraph::new(heading(title)), head);
+    frame.render_widget(Paragraph::new(dim(esc)).alignment(Alignment::Right), head);
+    frame.render_widget(text, middle);
+    if let Some(label) = action {
+        let button = Span::styled(format!(" {label} "), Style::new().fg(BASE).bg(ACCENT).add_modifier(Modifier::BOLD));
+        frame.render_widget(Paragraph::new(Line::from(vec![dim("enter "), button])).alignment(Alignment::Right), foot);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
 
     fn text(spans: &[Span]) -> String {
         spans.iter().map(|s| s.content.as_ref()).collect()
@@ -648,6 +826,15 @@ mod tests {
         );
         assert_eq!(path_pieces("aaaaaa-bbbbbbbb", 8), ["aaaaaa-", "bbbbbbbb"]);
         assert_eq!(path_pieces("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+    }
+
+    #[test]
+    fn wrapped_rows_break_at_words() {
+        let rows = |text: &'static str, width| screen_rows(&[Line::from(text)], width);
+        assert_eq!(rows("", 10), 1);
+        assert_eq!(rows("aaaa bbbb", 9), 1);
+        assert_eq!(rows("aaaa bbbb cc", 6), 3);
+        assert_eq!(rows("aaaaaaaaaaaa", 5), 3);
     }
 
     #[test]
@@ -684,5 +871,66 @@ mod tests {
         let text = "İİhttps://K.com/x";
         let (start, end) = highlight_range(text, "K.com").unwrap();
         assert_eq!(&text[start..end], "K.com");
+    }
+
+    fn rendered(app: &App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| draw(frame, app)).unwrap();
+        terminal.backend().to_string()
+    }
+
+    fn sample(dir: &std::path::Path) -> App {
+        let mut app = crate::tui::app::tests::sample(dir, 30);
+        app.report.scanned_files = 3;
+        app
+    }
+
+    #[test]
+    fn every_screen_draws_at_any_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = sample(dir.path());
+        for (width, height) in [(1, 1), (10, 4), (40, 10), (80, 24), (100, 20), (128, 34), (220, 60)] {
+            for tab in Tab::ALL {
+                app.go(tab);
+                app.move_to_last();
+                rendered(&app, width, height);
+                app.open();
+                rendered(&app, width, height);
+                app.view = None;
+                app.clear_filters();
+                app.help();
+                rendered(&app, width, height);
+                app.modal = None;
+            }
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal.draw(|frame| draw_boot(frame, 3, 9)).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_selected_row_is_marked_and_stays_in_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = sample(dir.path());
+        for (width, height) in [(80, 24), (128, 34)] {
+            app.go(Tab::Summary);
+            app.move_to_last();
+            let screen = rendered(&app, width, height);
+            assert!(screen.contains("› repo-29") || screen.contains("›repo-29"), "{screen}");
+            assert!(screen.contains("● Next"), "{screen}");
+            app.move_to_first();
+            assert!(rendered(&app, width, height).contains("›repo-0"));
+            app.go(Tab::Secrets);
+            app.move_to_last();
+            assert_eq!(rendered(&app, width, height).matches('›').count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_small_terminal_shows_the_whole_key_map() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = sample(dir.path());
+        app.help();
+        let screen = rendered(&app, 80, 24);
+        assert!(KEYS.iter().all(|(_, what)| screen.contains(what)), "{screen}");
     }
 }

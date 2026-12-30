@@ -1,7 +1,8 @@
 //! The dashboard: an event loop, a key map and nothing else. State and actions
-//! are in `app`, drawing is in `ui`.
+//! are in `app`, drawing is in `ui`, colors are in `theme`.
 
 mod app;
+mod theme;
 mod ui;
 
 use crate::model::Report;
