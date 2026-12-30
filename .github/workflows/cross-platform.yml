@@ -103,6 +103,8 @@ jobs:
           file "$bin" | grep static
           "$bin" --version
           "$bin" update --check
+          # GitHub answers 401 to a bad token; the check must go on without it.
+          GITHUB_TOKEN=ghp_expired "$bin" update --check
 
   # The README's install commands and the background update, on every system.
   install-and-update:
