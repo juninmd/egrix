@@ -1,4 +1,4 @@
-//! Drawing. Reads the app, never changes it.
+//! Drawing. Reads the app; of its state it only settles a view's scroll row.
 //!
 //! The look follows opencode's TUI: a dark screen, panels told apart by their
 //! background instead of boxes, one warm accent and a full-width selection.
@@ -6,7 +6,9 @@
 use super::app::{App, Modal, Tab, View, KEYS, PERIODS};
 use super::theme::{self, Depth, ACCENT, BAD, BASE, ELEMENT, GOOD, GROUP, LINE, MUTED, PANEL, TEXT, WARN};
 use crate::model::{Host, Secret, Severity, Verdict};
+use crate::record::Record;
 use crate::report::{plural, repo_label};
+use crate::text::find_ignoring_case;
 use crate::verify::Outcome;
 use crate::{fix, guard_setup, rotate, time};
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Margin, Rect};
@@ -721,54 +723,198 @@ fn host_detail(h: &Host, app: &App, advice: Vec<Span<'static>>) -> Vec<Line<'sta
     ]
 }
 
-/// Case-insensitive span of `needle` in `text`, as byte offsets into `text`.
-/// ASCII folding only: both sides keep their byte lengths and char boundaries,
-/// so the offsets can be used to slice the original text.
-fn highlight_range(text: &str, needle: &str) -> Option<(usize, usize)> {
-    if needle.is_empty() {
-        return None;
+/// `text` broken into rows of at most `width` columns, at a space where there
+/// is one, with every `needle` highlighted. The flag says if a row holds one.
+fn wrap(text: &str, needle: &str, style: Style, width: usize) -> Vec<(Vec<Span<'static>>, bool)> {
+    let mut marks: Vec<(usize, usize)> = Vec::new();
+    while let Some((start, end)) = {
+        let from = marks.last().map_or(0, |m| m.1);
+        find_ignoring_case(&text[from..], needle).map(|(s, e)| (from + s, from + e))
+    } {
+        marks.push((start, end));
     }
-    let lower = text.to_ascii_lowercase();
-    let target = needle.to_ascii_lowercase();
-    lower.find(&target).map(|at| (at, at + target.len()))
+    let (mut rows, mut start, mut used, mut space) = (Vec::new(), 0, 0, None);
+    for (i, c) in text.char_indices() {
+        let columns = Span::raw(&text[i..i + c.len_utf8()]).width();
+        if used + columns > width.max(2) && i > start {
+            let cut = space.filter(|at| *at > start).unwrap_or(i);
+            rows.push(start..cut);
+            start = cut;
+            used = Span::raw(&text[start..i]).width();
+            space = None;
+        }
+        used += columns;
+        if c == ' ' && !text[start..i].trim().is_empty() {
+            space = Some(i + 1);
+        }
+    }
+    rows.push(start..text.len());
+    let highlight = Style::new().fg(BASE).bg(WARN);
+    rows.into_iter()
+        .map(|row| {
+            let (mut spans, mut at, mut found) = (Vec::new(), row.start, false);
+            for (from, to) in marks.iter().map(|m| (m.0.max(row.start), m.1.min(row.end))).filter(|(from, to)| from < to) {
+                spans.push(Span::styled(text[at..from].to_string(), style));
+                spans.push(Span::styled(text[from..to].to_string(), highlight));
+                (at, found) = (to, true);
+            }
+            spans.push(Span::styled(text[at..row.end].to_string(), style));
+            (spans, found)
+        })
+        .collect()
+}
+
+/// Rows of the transcript view, and the row where the finding is.
+#[derive(Default)]
+struct Sheet {
+    lines: Vec<Line<'static>>,
+    finding: Option<usize>,
+}
+
+/// The records as a conversation. The one with the finding stands on a raised
+/// surface; runs of bookkeeping records take a single row.
+fn readable(records: &[Record], needle: &str, width: usize) -> Sheet {
+    const GUTTER: usize = 8;
+    let mut sheet = Sheet::default();
+    let gap = |sheet: &mut Sheet| {
+        if !sheet.lines.is_empty() {
+            sheet.lines.push(Line::default());
+        }
+    };
+    for run in records.chunk_by(|a, b| [a, b].iter().all(|r| r.parts.is_empty() && !r.hit)) {
+        let r = &run[0];
+        gap(&mut sheet);
+        let from = sheet.lines.len();
+        if r.parts.is_empty() {
+            let mut kinds: Vec<&str> = Vec::new();
+            for kind in run.iter().map(|r| r.role.as_str()).filter(|k| !k.is_empty()) {
+                if !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+            }
+            let what = if kinds.is_empty() { "no text".to_string() } else { format!("{} · no text", kinds.join(", ")) };
+            let last = run[run.len() - 1].number;
+            let number = if last > r.number { format!("{}-{last}", r.number) } else { r.number.to_string() };
+            sheet.lines.push(Line::from(vec![colored(format!("{number:>6}  "), if r.hit { WARN } else { LINE }), dim(what)]));
+        }
+        for (i, part) in r.parts.iter().enumerate() {
+            let mut head = vec![];
+            if i == 0 {
+                head.push(colored(format!("{:>6}  ", r.number), if r.hit { WARN } else { LINE }));
+                head.push(bold(r.role.clone(), if r.hit { TEXT } else { MUTED }));
+                if !part.label.is_empty() {
+                    head.extend([plain(if r.role.is_empty() { "" } else { "  " }), colored(part.label.clone(), GROUP)]);
+                }
+                if !r.time.is_empty() {
+                    head.push(dim(format!("  {} UTC", r.time)));
+                }
+            } else if !part.label.is_empty() {
+                head.extend([plain(" ".repeat(GUTTER)), colored(part.label.clone(), GROUP)]);
+            }
+            if !head.is_empty() {
+                sheet.lines.push(Line::from(head));
+            }
+            let style = fg(if r.hit { TEXT } else { MUTED });
+            for text in &part.lines {
+                for (spans, found) in wrap(text, needle, style, width.saturating_sub(GUTTER + 1)) {
+                    if found && r.hit && sheet.finding.is_none() {
+                        sheet.finding = Some(sheet.lines.len());
+                    }
+                    let mut row = vec![plain(" ".repeat(GUTTER))];
+                    row.extend(spans);
+                    sheet.lines.push(Line::from(row));
+                }
+            }
+        }
+        if r.hit {
+            sheet.finding.get_or_insert(from);
+            for line in &mut sheet.lines[from..] {
+                line.spans.push(plain(" ".repeat(width.saturating_sub(line.width()))));
+                line.style = Style::new().bg(ELEMENT);
+            }
+        }
+    }
+    sheet
+}
+
+/// The record as stored: indented JSON, field names set apart.
+fn raw(lines: &[String], needle: &str, width: usize) -> Sheet {
+    let mut sheet = Sheet::default();
+    for text in lines {
+        let indent = text.len() - text.trim_start_matches(' ').len();
+        let indent = indent.min(width / 2);
+        let (margin, body) = text.split_at(indent);
+        let key = if body.starts_with('"') { body.find("\": ").map_or(0, |i| i + 2) } else { 0 };
+        for (i, (spans, found)) in wrap(body, needle, fg(TEXT), width.saturating_sub(indent)).into_iter().enumerate() {
+            if found {
+                sheet.finding.get_or_insert(sheet.lines.len());
+            }
+            let mut row = vec![plain(margin.to_string())];
+            match spans.first().filter(|s| i == 0 && key > 0 && s.content.len() >= key).map(|s| s.content.to_string()) {
+                Some(first) => {
+                    row.extend([colored(first[..key].to_string(), GROUP), plain(first[key..].to_string())]);
+                    row.extend(spans.into_iter().skip(1));
+                }
+                None => row.extend(spans),
+            }
+            sheet.lines.push(Line::from(row));
+        }
+    }
+    sheet
 }
 
 fn draw_view(frame: &mut Frame, view: &View, area: Rect) {
-    let inner = panel(frame, area, WARN, u16::from(frame.area().height >= ROOMY));
+    let roomy = u16::from(frame.area().height >= ROOMY);
+    let inner = panel(frame, area, WARN, roomy);
     let shown = view.pages.len();
     let more = if view.total > shown { format!(" (of {} in total)", view.total) } else { String::new() };
-    let mut lines =
-        vec![Line::from(vec![bold(view.title.clone(), TEXT), dim(format!("  transcript, sighting {} of {shown}{more}", view.page + 1))])];
-    let Some(page) = view.pages.get(view.page) else {
-        lines.push(Line::from(dim("The transcript file can no longer be read.")));
-        return frame.render_widget(Paragraph::new(lines), inner);
+    let mode = |name: &str, on: bool| {
+        let style = if on { Style::new().fg(BASE).bg(ACCENT).add_modifier(Modifier::BOLD) } else { fg(MUTED) };
+        Span::styled(format!(" {name} "), style)
     };
-    lines.push(Line::from(dim(page.header.clone())));
-    lines.push(Line::default());
-    for l in &page.lines {
-        let (number, role) = if l.hit { (WARN, TEXT) } else { (LINE, MUTED) };
-        let mut spans = vec![colored(format!("{:>6}  ", l.number), number), colored(format!("{} ", cell(&l.role, 10)), role)];
-        let range = highlight_range(&l.text, &view.needle);
-        if let Some((at, end)) = range {
-            spans.push(plain(l.text[..at].to_string()));
-            spans.push(Span::styled(l.text[at..end].to_string(), Style::new().fg(BASE).bg(WARN)));
-            spans.push(plain(l.text[end..].to_string()));
-        } else {
-            spans.push(if l.hit { plain(l.text.clone()) } else { dim(l.text.clone()) });
-        }
-        lines.push(Line::from(spans));
+    let title = Line::from(vec![
+        mode("Readable", !view.raw),
+        mode("Raw", view.raw),
+        plain("  "),
+        bold(view.title.clone(), TEXT),
+        dim(format!("  sighting {} of {shown}{more}", view.page + 1)),
+    ]);
+    let page = view.pages.get(view.page);
+    let header = Line::from(dim(page.map(|p| p.header.clone()).unwrap_or_default()));
+    // A header too long for one row takes the blank one below it.
+    let [head, body, _, foot] =
+        Layout::vertical([Constraint::Length(3), Constraint::Min(1), Constraint::Length(roomy), Constraint::Length(1)]).areas(inner);
+    frame.render_widget(Paragraph::new(vec![title, header]).wrap(Wrap { trim: false }), head);
+
+    let (width, height) = (body.width as usize, body.height as usize);
+    let sheet = match page {
+        Some(page) if view.raw => raw(&page.excerpt.raw, &view.needle, width),
+        Some(page) => readable(&page.excerpt.records, &view.needle, width),
+        None => Sheet::default(),
+    };
+    if sheet.lines.is_empty() {
+        return frame.render_widget(Paragraph::new(dim("The transcript file can no longer be read.")), body);
     }
-    if page.lines.is_empty() {
-        lines.push(Line::from(dim("The transcript file can no longer be read.")));
-    }
-    lines.push(Line::default());
-    lines.push(Line::from(dim("Read-only. Secrets in the excerpt are redacted.")));
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    let total = sheet.lines.len();
+    // The finding opens a third of the way down, with what led to it above.
+    let start =
+        view.scroll.get().unwrap_or_else(|| sheet.finding.unwrap_or(0).saturating_sub(height / 3)).min(total.saturating_sub(height));
+    view.scroll.set(Some(start));
+    let visible: Vec<Line> = sheet.lines.into_iter().skip(start).take(height).collect();
+    frame.render_widget(Paragraph::new(visible), body);
+    let position =
+        if total > height { format!("rows {}-{} of {total} · ", start + 1, (start + height).min(total)) } else { String::new() };
+    frame.render_widget(Paragraph::new(dim(format!("{position}Read-only. Secrets are redacted."))), foot);
 }
 
 fn draw_keys(frame: &mut Frame, app: &App, area: Rect) {
-    let keys: Vec<(&str, &str)> = if app.view.is_some() {
-        vec![("n", "next"), ("p", "previous"), ("esc", "back")]
+    let keys: Vec<(&str, &str)> = if let Some(view) = &app.view {
+        let mut k = vec![("tab", if view.raw { "readable" } else { "raw" }), ("↑↓", "scroll")];
+        if view.pages.len() > 1 {
+            k.extend([("n", "next sighting"), ("p", "previous")]);
+        }
+        k.push(("esc", "back"));
+        k
     } else {
         let mut k = vec![("1-3", "screens"), ("↑↓", "move")];
         k.extend(match app.tab {
@@ -896,23 +1042,6 @@ mod tests {
         assert!(used <= 57);
     }
 
-    #[test]
-    fn highlight_range_finds_ascii_case_insensitively() {
-        let text = "visit HTTPS://EXAMPLE.COM/x";
-        let (start, end) = highlight_range(text, "example.com").unwrap();
-        assert_eq!(&text[start..end], "EXAMPLE.COM");
-        assert_eq!(highlight_range(text, ""), None);
-    }
-
-    #[test]
-    fn highlight_range_uses_ascii_folding_and_keeps_char_boundaries() {
-        // `İ` grows when lowercased and `K` shrinks, so the total byte length
-        // stays the same while Unicode offsets no longer line up.
-        let text = "İİhttps://K.com/x";
-        let (start, end) = highlight_range(text, "K.com").unwrap();
-        assert_eq!(&text[start..end], "K.com");
-    }
-
     fn rendered(app: &App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| draw(frame, app)).unwrap();
@@ -962,6 +1091,52 @@ mod tests {
             app.go(Tab::Secrets);
             app.move_to_last();
             assert_eq!(rendered(&app, width, height).matches('›').count(), 1);
+        }
+    }
+
+    #[test]
+    fn wrapping_breaks_at_spaces_and_highlights_across_rows() {
+        let rows = |text, needle, width| {
+            wrap(text, needle, Style::new(), width).into_iter().map(|(s, found)| (super::tests::text(&s), found)).collect::<Vec<_>>()
+        };
+        let row = |text: &str, found| (text.to_string(), found);
+        assert_eq!(rows("", "x", 5), [row("", false)]);
+        assert_eq!(rows("aa bb cc", "bb", 6), [row("aa bb ", true), row("cc", false)]);
+        assert_eq!(rows("abcdefgh", "DEF", 4), [row("abcd", true), row("efgh", true)]);
+        assert_eq!(rows("日本語", "", 4), [row("日本", false), row("語", false)]);
+        assert_eq!(rows("  indented words", "", 11), [row("  indented ", false), row("words", false)]);
+    }
+
+    #[test]
+    fn the_transcript_switches_between_text_and_raw_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = sample(dir.path());
+        let file = dir.path().join("t.jsonl");
+        let text: String = (0..80).map(|i| if i == 60 { "send to file.io\n".into() } else { format!("row {i}\n") }).collect();
+        let hit = serde_json::json!({"type": "user", "uuid": "u-1", "message": {"role": "user", "content": text}});
+        std::fs::write(&file, format!("{{\"type\":\"mode\"}}\n{{\"type\":\"ai-title\"}}\n{hit}\n")).unwrap();
+        app.report.secrets.iter_mut().for_each(|s| {
+            s.preview = "file.io".into();
+            s.location.file = file.clone();
+            s.location.line = 3;
+        });
+        app.go(Tab::Secrets);
+        app.open();
+        for (width, height) in [(80, 24), (128, 34)] {
+            app.view.as_mut().unwrap().scroll.set(None);
+            let screen = rendered(&app, width, height);
+            assert!(screen.contains("send to file.io") && screen.contains("row 59") && !screen.contains("row 0 "), "{screen}");
+            let view = app.view.as_mut().unwrap();
+            view.scroll_by(-1000);
+            let top = rendered(&app, width, height);
+            assert!(top.contains("1-2  mode, ai-title · no text") && top.contains("row 0"), "{top}");
+            app.view.as_mut().unwrap().toggle_raw();
+            let json = rendered(&app, width, height);
+            assert!(
+                json.contains("row 59\\nsend to file.io") && json.contains("\"uuid\": \"u-1\"") && json.contains("tab readable"),
+                "{json}"
+            );
+            app.view.as_mut().unwrap().toggle_raw();
         }
     }
 

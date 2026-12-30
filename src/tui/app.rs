@@ -2,22 +2,24 @@
 //! logic the commands do not also have: every action calls the same core.
 
 use crate::cli::Group;
-use crate::context::{self, ExcerptLine};
 use crate::model::{Host, Report, Secret, Severity, Verdict};
+use crate::record::{self, Excerpt};
 use crate::report::{plural, repo_label};
 use crate::scan::{self, Env, Options};
 use crate::state::State;
 use crate::verify::{self, Outcome};
 use crate::{commands, fix, guard_setup, rotate, time};
 use anyhow::Result;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 pub const PERIODS: [(Option<i64>, &str); 3] = [(None, "all time"), (Some(30), "30 days"), (Some(7), "7 days")];
 /// The key map the help shows.
-pub const KEYS: [(&str, &str); 17] = [
+pub const KEYS: [(&str, &str); 18] = [
     ("1 2 3, tab", "switch screen"),
     ("↑ ↓, j k", "move; page up, page down, home and end jump"),
     ("enter", "Summary: open the repository. Elsewhere: show the transcript"),
+    ("tab", "Transcript: switch between readable text and raw JSON"),
     ("/", "filter; esc clears it"),
     ("s", "period: all time, 30 days, 7 days"),
     ("b", "accept every current finding as the baseline"),
@@ -33,7 +35,7 @@ pub const KEYS: [(&str, &str); 17] = [
     ("a, d", "Egress: allow or deny the host"),
     ("q", "quit"),
 ];
-const EXCERPT_RADIUS: usize = 4;
+const EXCERPT_RADIUS: usize = 6;
 const MAX_PAGES: usize = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -71,11 +73,38 @@ pub struct View {
     pub pages: Vec<Page>,
     pub page: usize,
     pub total: usize,
+    /// Show the record as stored instead of as conversation.
+    pub raw: bool,
+    /// First row on screen. `None` until drawn: only the drawing knows how the
+    /// text wraps, so it finds the row that has the finding in view, and keeps
+    /// the row within the text after a move.
+    pub scroll: Cell<Option<usize>>,
+}
+
+impl View {
+    fn new(title: String, needle: String, pages: Vec<Page>, total: usize) -> Self {
+        Self { title, needle, pages, page: 0, total, raw: false, scroll: Cell::new(None) }
+    }
+
+    /// Move `delta` sightings, around the ends.
+    pub fn turn(&mut self, delta: isize) {
+        self.page = (self.page as isize + delta).rem_euclid(self.pages.len().max(1) as isize) as usize;
+        self.scroll.set(None);
+    }
+
+    pub fn toggle_raw(&mut self) {
+        self.raw = !self.raw;
+        self.scroll.set(None);
+    }
+
+    pub fn scroll_by(&mut self, delta: isize) {
+        self.scroll.set(Some(self.scroll.get().unwrap_or(0).saturating_add_signed(delta)));
+    }
 }
 
 pub struct Page {
     pub header: String,
-    pub lines: Vec<ExcerptLine>,
+    pub excerpt: Excerpt,
 }
 
 /// Something that needs a yes before it happens.
@@ -364,18 +393,19 @@ impl App {
                 loc.repo_name(),
                 time::format(loc.day)
             ),
-            lines: context::excerpt(&loc.file, loc.line, needle, &self.env.rules, EXCERPT_RADIUS).unwrap_or_default(),
+            excerpt: record::read(&loc.file, loc.line, needle, &self.env.rules, EXCERPT_RADIUS).unwrap_or_default(),
         }
     }
 
     fn secret_view(&self, s: &Secret) -> View {
         let needle = if s.progress.masked { fix::marker(&s.id) } else { s.preview.clone() };
-        View { title: s.rule.clone(), pages: vec![self.page(&s.location, &needle)], needle, page: 0, total: 1 }
+        let pages = vec![self.page(&s.location, &needle)];
+        View::new(s.rule.clone(), needle, pages, 1)
     }
 
     fn host_view(&self, h: &Host) -> View {
         let pages = h.locations.iter().take(MAX_PAGES).map(|l| self.page(l, &h.host)).collect();
-        View { title: h.host.clone(), needle: h.host.clone(), pages, page: 0, total: h.occurrences }
+        View::new(h.host.clone(), h.host.clone(), pages, h.occurrences)
     }
 
     // ---- actions -----------------------------------------------------------

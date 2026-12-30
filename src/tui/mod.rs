@@ -170,11 +170,17 @@ fn on_filter_key(app: &mut App, code: KeyCode) {
 
 fn on_view_key(app: &mut App, code: KeyCode) {
     let Some(view) = app.view.as_mut() else { return };
-    let pages = view.pages.len().max(1);
     match code {
         KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => app.view = None,
-        KeyCode::Char('n') | KeyCode::Right => view.page = (view.page + 1) % pages,
-        KeyCode::Char('p') | KeyCode::Left => view.page = (view.page + pages - 1) % pages,
+        KeyCode::Tab | KeyCode::Char('r') => view.toggle_raw(),
+        KeyCode::Down | KeyCode::Char('j') => view.scroll_by(1),
+        KeyCode::Up | KeyCode::Char('k') => view.scroll_by(-1),
+        KeyCode::PageDown | KeyCode::Char(' ') => view.scroll_by(10),
+        KeyCode::PageUp => view.scroll_by(-10),
+        KeyCode::Home => view.scroll.set(Some(0)),
+        KeyCode::End => view.scroll.set(Some(usize::MAX)),
+        KeyCode::Char('n') | KeyCode::Right => view.turn(1),
+        KeyCode::Char('p') | KeyCode::Left => view.turn(-1),
         _ => {}
     }
 }
