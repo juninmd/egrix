@@ -13,6 +13,7 @@
 //!   I/O, and none depends on the layers above.
 //! - `verify`: asks a credential's provider whether it still works, only when
 //!   the user asks. The one network call besides the update check.
+//! - `rotate`: the page where each provider replaces a credential.
 //! - `model`, `state`, `paths`, `time`: shared types and persistence.
 
 mod baseline;
@@ -27,6 +28,7 @@ mod hosts;
 mod model;
 mod paths;
 mod report;
+mod rotate;
 mod rules;
 mod scan;
 mod sources;
@@ -92,6 +94,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
         }
         Some(Command::Mark { id, rotated, ignored, clear }) => commands::mark(&id, rotated, ignored, clear),
+        Some(Command::Rotate { id }) => commands::rotate(&id),
         Some(Command::Verify { id, all, filter }) => commands::verify(id.as_deref(), all, &filter),
         Some(Command::Hosts { action }) => commands::hosts(&action),
         Some(Command::Rules { action }) => commands::rules(&action),

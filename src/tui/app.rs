@@ -8,13 +8,13 @@ use crate::report::{plural, repo_label};
 use crate::scan::{self, Env, Options};
 use crate::state::State;
 use crate::verify::{self, Outcome};
-use crate::{commands, fix, guard_setup, time};
+use crate::{commands, fix, guard_setup, rotate, time};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 
 pub const PERIODS: [(Option<i64>, &str); 3] = [(None, "all time"), (Some(30), "30 days"), (Some(7), "7 days")];
 /// The key map the help shows.
-pub const KEYS: [(&str, &str); 16] = [
+pub const KEYS: [(&str, &str); 17] = [
     ("1 2 3, tab", "switch screen"),
     ("↑ ↓, j k", "move; page up, page down, home and end jump"),
     ("enter", "Summary: open the repository. Elsewhere: show the transcript"),
@@ -22,6 +22,7 @@ pub const KEYS: [(&str, &str); 16] = [
     ("s", "period: all time, 30 days, 7 days"),
     ("b", "accept every current finding as the baseline"),
     ("u", "Summary: name or remote. Secrets: undo the mask on this one"),
+    ("o", "Secrets: open the page where the provider rotates it"),
     ("t", "Secrets: mark the credential as rotated"),
     ("m, M", "Secrets: mask this one, or everything in the list"),
     ("U", "Secrets: undo every mask in the list"),
@@ -404,6 +405,26 @@ impl App {
         self.toggle(|s| &mut s.rotated)
     }
 
+    /// Open the provider's page for the selected secret. The address is shown
+    /// too: over SSH there is no browser to open.
+    pub fn open_rotation(&mut self) {
+        let Some((rule, page)) = self.selected_secret().map(|s| (s.rule.clone(), rotate::page(s))) else { return };
+        let lines = match page {
+            Some(page) => {
+                let opened = if rotate::open(page) { "Opening in your browser:" } else { "Open this page in your browser:" };
+                vec![
+                    opened.into(),
+                    page.url.into(),
+                    String::new(),
+                    format!("Create a new credential at {}, then revoke this one.", page.provider),
+                    "Back here, t marks it as rotated.".into(),
+                ]
+            }
+            None => vec![format!("egrix knows no page for {rule}."), "Replace it where it was created, then t marks it as rotated.".into()],
+        };
+        self.info("Rotate", lines);
+    }
+
     pub fn toggle_ignored(&mut self) -> Result<()> {
         self.toggle(|s| &mut s.ignored)
     }
@@ -490,7 +511,10 @@ impl App {
         let Some(s) = self.selected_secret().filter(|s| s.value.is_some()) else { return };
         let Some(provider) = self.provider(s) else {
             let rule = s.rule.clone();
-            self.info("Verify", vec![format!("egrix has no check for {rule}."), "Rotate it at the provider to be safe.".into()]);
+            self.info(
+                "Verify",
+                vec![format!("egrix has no check for {rule}."), "Rotate it at the provider to be safe: o opens the page.".into()],
+            );
             return;
         };
         let lines = vec![

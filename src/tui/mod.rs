@@ -125,6 +125,7 @@ fn on_tab_key(app: &mut App, code: KeyCode) -> Result<()> {
         (Tab::Summary, KeyCode::Char('u')) => app.show_remote = !app.show_remote,
         (Tab::Secrets, KeyCode::Char('g')) => app.cycle_group(),
         (Tab::Secrets, KeyCode::Char('t')) => app.toggle_rotated()?,
+        (Tab::Secrets, KeyCode::Char('o')) => app.open_rotation(),
         (Tab::Secrets, KeyCode::Char('i')) => app.toggle_ignored()?,
         (Tab::Secrets, KeyCode::Char('m')) => app.ask_mask_selected(),
         (Tab::Secrets, KeyCode::Char('M')) => app.ask_mask_all(),

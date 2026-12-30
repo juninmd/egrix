@@ -140,7 +140,7 @@ fn probe(rule: &str, value: &str) -> Option<Probe> {
 
 /// Project, service-account and admin keys carry their prefix; legacy user keys
 /// carry `T3BlbkFJ` (base64 of "OpenAI") in the middle.
-fn is_openai_key(value: &str) -> bool {
+pub fn is_openai_key(value: &str) -> bool {
     ["sk-proj-", "sk-svcacct-", "sk-admin-", "sk-None-"].iter().any(|p| value.starts_with(p)) || value.contains("T3BlbkFJ")
 }
 

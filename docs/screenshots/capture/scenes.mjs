@@ -6,6 +6,8 @@ export default async function ({ key, shot, gif, launch, sleep, run, report }) {
   key("s"); key("s"); await shot("dashboard-summary-7-days");
   key("s");
   key("2"); await shot("dashboard-secrets");
+  key("o"); await shot("dashboard-rotate");
+  key("esc"); await sleep(400);
   key("enter"); await shot("dashboard-transcript");
   key("esc"); await sleep(400);
   key("/"); for (const c of "token") key(c); key("enter"); await shot("dashboard-secrets-filter");
@@ -48,12 +50,14 @@ export default async function ({ key, shot, gif, launch, sleep, run, report }) {
     { key: "g", hold: 8 },
   ]);
 
-  // GIF 3: resolve a leak, rotate then mask. This writes to the fixture.
+  // GIF 3: resolve a leak: open the provider's page, rotate, mask. This writes to the fixture.
   await launch();
   await gif("resolve", [
     { key: "2", hold: 8 },
     { key: "down", hold: 3 },
     { key: "down", hold: 6 },
+    { key: "o", hold: 16 },
+    { key: "esc", hold: 4 },
     { key: "t", hold: 10 },
     { key: "m", hold: 12 },
     { key: "y", wait: 800, hold: 14 },

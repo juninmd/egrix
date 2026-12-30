@@ -5,7 +5,7 @@ use crate::cli::Group;
 use crate::context::ExcerptLine;
 use crate::model::{Host, Report, Secret, Severity, Verdict};
 use crate::paths::Paths;
-use crate::time;
+use crate::{rotate, time};
 use std::fmt::Write;
 
 /// Which half of the report a command is about.
@@ -220,7 +220,7 @@ fn open_steps(r: &Report, st: Style) -> String {
     }
     if unrotated > 0 {
         steps.push(format!(
-            "rotate {} at the provider (then `egrix verify --all` confirms it, or `egrix mark <id> --rotated`)",
+            "rotate {} at the provider (`egrix rotate <id>` opens the page, then `egrix verify --all` confirms it, or `egrix mark <id> --rotated`)",
             plural(unrotated, "credential")
         ));
     }
@@ -246,6 +246,7 @@ pub fn secret_detail(s: &Secret, r: &Report, paths: &Paths, excerpt: &[ExcerptLi
         ("exposed", format!("{} ({}), in {}", time::ago(loc.day, r.today), time::format(loc.day), plural(s.files.len(), "file"))),
         ("last seen", format!("{} ({})", time::ago(s.last_seen, r.today), time::format(s.last_seen))),
         ("validity", validity(s, r)),
+        ("rotate at", rotate::page(s).map_or_else(|| "where it was created".to_string(), |p| p.url.to_string())),
         ("rotated", if s.rotation_confirmed() { "yes, confirmed by the provider".to_string() } else { yes_no(s.progress.rotated) }),
         ("masked", yes_no(s.progress.masked)),
     ] {

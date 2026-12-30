@@ -678,3 +678,18 @@ fn guard_install_covers_codex_and_gemini() {
     let status = stdout(&egrix(home.path(), &["guard", "--status"]));
     assert!(status.contains("codex        on") && status.contains("gemini       on"), "{status}");
 }
+
+#[test]
+fn rotate_prints_only_the_providers_page_when_piped() {
+    let home = home();
+    let show = stdout(&egrix(home.path(), &["secrets", "--json"]));
+    let json: serde_json::Value = serde_json::from_str(&show).unwrap();
+    let id = json["secrets"][0]["id"].as_str().unwrap().to_string();
+
+    let out = egrix(home.path(), &["rotate", &id]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(stdout(&out).trim(), "https://github.com/settings/tokens");
+    assert!(out.stderr.is_empty());
+    assert!(stdout(&egrix(home.path(), &["secrets", "--show", &id])).contains("https://github.com/settings/tokens"));
+    assert_eq!(egrix(home.path(), &["rotate", "ffffffff"]).status.code(), Some(2));
+}

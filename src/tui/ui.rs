@@ -8,7 +8,7 @@ use super::theme::{self, Depth, ACCENT, BAD, BASE, ELEMENT, GOOD, GROUP, LINE, M
 use crate::model::{Host, Secret, Severity, Verdict};
 use crate::report::{plural, repo_label};
 use crate::verify::Outcome;
-use crate::{fix, guard_setup, time};
+use crate::{fix, guard_setup, rotate, time};
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -211,8 +211,9 @@ fn header_status(open: usize, flagged: usize, period: &str, room: usize) -> Vec<
 /// The key hints that fit in `room` columns. Screen-specific hints are dropped
 /// from the end first; `?` (which lists every key) and `q` always stay.
 fn fit_keys<'a>(mut keys: Vec<(&'a str, &'a str)>, room: usize) -> Vec<(&'a str, &'a str)> {
-    let used = |keys: &[(&str, &str)]| 1 + keys.iter().map(|(k, l)| k.chars().count() + l.chars().count() + 3).sum::<usize>();
-    while used(&keys) > room {
+    // The two blanks after the last hint may fall off the edge.
+    let used = |keys: &[(&str, &str)]| keys.iter().map(|(k, l)| k.chars().count() + l.chars().count() + 3).sum::<usize>();
+    while used(&keys) > room + 1 {
         let Some(i) = keys.iter().rposition(|(k, _)| !matches!(*k, "?" | "q" | "esc")) else { break };
         keys.remove(i);
     }
@@ -302,7 +303,31 @@ fn path_pieces(path: &str, room: usize) -> Vec<String> {
     out
 }
 
+/// The wordmark at the top of the Summary, where the screen has room for it.
+fn draw_logo(frame: &mut Frame, area: Rect) {
+    let aside = [
+        Line::default(),
+        Line::from(plain("What your AI agents leaked,")),
+        Line::from(vec![plain("and where they sent it.  "), dim(concat!("v", env!("CARGO_PKG_VERSION")))]),
+    ];
+    let lines: Vec<Line> = LOGO
+        .iter()
+        .zip(aside)
+        .map(|(row, text)| {
+            let mut spans = vec![bold(cell(&format!(" {row}"), LOGO[0].chars().count() + 4), ACCENT)];
+            spans.extend(text.spans);
+            Line::from(spans)
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
 fn draw_summary(frame: &mut Frame, app: &App, area: Rect) {
+    let logo_rows = if area.height >= ROOMY - 6 { LOGO.len() as u16 + 1 } else { 0 };
+    let [logo, area] = Layout::vertical([Constraint::Length(logo_rows), Constraint::Min(3)]).areas(area);
+    if logo_rows > 0 {
+        draw_logo(frame, logo);
+    }
     let secrets: Vec<&Secret> = app.secrets_in_period().filter(|s| !s.progress.ignored).collect();
     let unrotated = secrets.iter().filter(|s| !s.progress.rotated).count();
     let unmasked = secrets.iter().filter(|s| !s.progress.masked).count();
@@ -312,7 +337,7 @@ fn draw_summary(frame: &mut Frame, app: &App, area: Rect) {
         (unmasked, "not masked", WARN),
         (app.flagged_hosts().count(), "flagged hosts", BAD),
     ];
-    let pad = u16::from(area.height >= ROOMY - 6);
+    let pad = u16::from(logo_rows > 0);
     let gap = Constraint::Length(1);
     let main = if area.width < 110 {
         let facts = scan_facts(app);
@@ -574,7 +599,21 @@ fn draw_secrets(frame: &mut Frame, app: &App, area: Rect) {
             let by = s.check.as_ref().map_or_else(String::new, |c| format!(" by {}", c.provider));
             lines.push(Line::from(vec![colored(format!("[✓] 1. Rotated: confirmed{by} "), GOOD), colored("t", ACCENT)]));
         } else {
-            lines.push(step(s.progress.rotated, "1. Rotate the credential at the provider", "t"));
+            let page = rotate::page(s);
+            let place = page.map_or("the provider", |p| p.provider);
+            let mut rotate = step(s.progress.rotated, &format!("1. Rotate it at {place}"), "t");
+            if let Some(page) = page.filter(|_| !s.progress.rotated) {
+                let key = colored("o", ACCENT);
+                if frame.area().height >= ROOMY {
+                    let address = page.url.trim_start_matches("https://").trim_end_matches('/').to_string();
+                    lines.push(rotate);
+                    rotate = Line::from(vec![plain("       "), key, dim(" opens "), colored(address, GROUP)]);
+                } else {
+                    // One row, so the second step stays on a small screen.
+                    rotate.spans.extend([plain("  "), key, dim(" opens the page")]);
+                }
+            }
+            lines.push(rotate);
         }
         lines.push(step(s.progress.masked, "2. Mask it in the history", if s.progress.masked { "u undoes" } else { "m" }));
         lines.push(Line::default());
@@ -739,6 +778,7 @@ fn draw_keys(frame: &mut Frame, app: &App, area: Rect) {
                 vec![
                     ("enter", "transcript"),
                     ("r", if shown { "hide value" } else { "show value" }),
+                    ("o", "rotate"),
                     ("v", "verify"),
                     ("t", "rotated"),
                     ("m", "mask"),
@@ -923,6 +963,27 @@ mod tests {
             app.move_to_last();
             assert_eq!(rendered(&app, width, height).matches('›').count(), 1);
         }
+    }
+
+    #[test]
+    fn the_logo_opens_the_summary_where_there_is_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = sample(dir.path());
+        assert!(rendered(&app, 128, 34).contains(LOGO[0]));
+        assert!(!rendered(&app, 80, 24).contains(LOGO[0]), "a small screen keeps its rows for the findings");
+    }
+
+    #[test]
+    fn the_detail_names_the_page_that_rotates_the_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = sample(dir.path());
+        app.go(Tab::Secrets);
+        assert!(rendered(&app, 128, 34).contains("Rotate it at the provider"));
+        app.report.secrets.iter_mut().for_each(|s| s.rule = "github-token".into());
+        let screen = rendered(&app, 128, 34);
+        assert!(screen.contains("Rotate it at GitHub") && screen.contains("o opens github.com/settings/tokens"), "{screen}");
+        let small = rendered(&app, 80, 24);
+        assert!(small.contains("o opens the page") && small.contains("2. Mask it") && small.contains("o rotate"), "{small}");
     }
 
     #[test]
