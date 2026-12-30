@@ -278,21 +278,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: x86_64-unknown-linux-gnu
+          - name: egrix-linux-x86_64
             os: ubuntu-latest
-            artifact: egrix-linux-x86_64
-          - target: aarch64-unknown-linux-gnu
+            targets: x86_64-unknown-linux-gnu
+          - name: egrix-linux-aarch64
             os: ubuntu-24.04-arm
-            artifact: egrix-linux-aarch64
-          - target: aarch64-apple-darwin
+            targets: aarch64-unknown-linux-gnu
+          # One runner for both Mac binaries: macOS runners can be scarce, and a
+          # job that never gets one stops the release.
+          - name: egrix-macos
             os: macos-latest
-            artifact: egrix-macos-aarch64
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            artifact: egrix-macos-x86_64
-          - target: x86_64-pc-windows-msvc
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+          - name: egrix-windows-x86_64.exe
             os: windows-latest
-            artifact: egrix-windows-x86_64.exe
+            targets: x86_64-pc-windows-msvc
 
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -312,7 +311,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: stable
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
 
       - name: Cache Cargo
@@ -322,23 +321,26 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ matrix.artifact }}-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-${{ matrix.name }}-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-${{ matrix.artifact }}-cargo-
+            ${{ runner.os }}-${{ matrix.name }}-cargo-
 
-      - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }}
-
-      - name: Prepare artifact (Unix)
-        if: runner.os != 'Windows'
+      - name: Build release binaries
+        shell: bash
+        env:
+          TARGETS: ${{ matrix.targets }}
         run: |
-          cp target/${{ matrix.target }}/release/egrix ${{ matrix.artifact }}
-          chmod +x ${{ matrix.artifact }}
-
-      - name: Prepare artifact (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          Copy-Item "target\${{ matrix.target }}\release\egrix.exe" "${{ matrix.artifact }}"
+          set -euo pipefail
+          for target in ${TARGETS//,/ }; do
+            cargo build --release --locked --target "$target"
+            arch="${target%%-*}"
+            case "$target" in
+              *linux*) cp "target/$target/release/egrix" "egrix-linux-$arch" ;;
+              *darwin*) cp "target/$target/release/egrix" "egrix-macos-$arch" ;;
+              *windows*) cp "target/$target/release/egrix.exe" "egrix-windows-$arch.exe" ;;
+            esac
+          done
+          ls -l egrix-*
 
       # SLSA build provenance: cryptographically binds this exact binary's digest
       # to the workflow + commit that produced it. Consumers verify with
@@ -346,13 +348,13 @@ jobs:
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: ${{ matrix.artifact }}
+          subject-path: egrix-*
 
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}
+          name: ${{ matrix.name }}
+          path: egrix-*
 
   release:
     needs: [check-version, bump-version, build]
