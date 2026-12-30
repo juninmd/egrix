@@ -47,10 +47,24 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       - run: cargo clippy --all-targets --no-default-features --locked -- -D warnings
-      # The release cross-compiles the Intel binary on an Apple silicon runner.
-      - name: Build the Intel macOS binary
-        if: runner.os == 'macOS'
+
+  # The same runner and targets as the release's Mac build.
+  mac-binaries:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build both and run the Intel one
         run: |
-          rustup target add x86_64-apple-darwin
-          cargo build --release --locked --target x86_64-apple-darwin
-          file target/x86_64-apple-darwin/release/egrix | grep x86_64
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$target"
+          done
+          file target/aarch64-apple-darwin/release/egrix | grep arm64
+          codesign --verify --verbose target/aarch64-apple-darwin/release/egrix
+          target/x86_64-apple-darwin/release/egrix --version
