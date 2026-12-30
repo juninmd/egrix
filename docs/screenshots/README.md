@@ -26,6 +26,7 @@ shown through egrix's own redacted preview.
 | `tour.gif` | Summary, a repository's secrets, a transcript, Egress, the period switch |
 | `filter.gif` | Filtering the secrets and switching the grouping |
 | `resolve.gif` | Opening the provider's page, rotating and masking one credential, then the Summary |
+| `linkedin-showcase.gif` | 1200x900 (4:3) LinkedIn post showcase built from the real screenshots (`python3 docs/screenshots/capture/linkedin.py`, needs Pillow) |
 | `dashboard-summary.png` | Summary, all time: 6 open secrets, 6 flagged hosts, 3 repositories |
 | `dashboard-summary-7-days.png` | Same data, 7-day period |
 | `dashboard-secrets.png` | Secrets grouped by repository, with the detail pane |
