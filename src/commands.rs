@@ -2,19 +2,21 @@
 //! and returns the process exit code; none of them contains scanning or
 //! matching logic of its own.
 
+use crate::access::Access;
 use crate::baseline::Baseline;
 use crate::cli::{Filter, Group, HostsAction, Output, RulesAction};
+use crate::git::RepoResolver;
 use crate::guard::{self, Hook};
 use crate::guard_setup::{self, Status};
-use crate::model::{Check, Report, Secret};
+use crate::model::{Check, Repo, Report, Secret};
+use crate::policy::{Policies, REPO_FILE};
 use crate::report::{self, plural, Style};
-use crate::rules::RuleSet;
 use crate::scan::{self, Env, Options};
 use crate::state::{Rotation, State};
 use crate::{context, fix, hosts, rotate, time, verify};
 use anyhow::{bail, Context, Result};
 use std::io::{IsTerminal, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// Lines of transcript shown on each side of a finding.
@@ -36,12 +38,15 @@ fn load(filter: &Filter) -> Result<(Env, Report)> {
 
 fn load_with_baseline(filter: &Filter, baseline: Option<&Path>) -> Result<(Env, Report)> {
     let env = Env::load()?;
-    for warning in &env.rules.warnings {
-        eprintln!("egrix: warning: {warning}");
-    }
     let baseline = baseline.map(Baseline::load).transpose()?;
     let report = scan::scan(&env, &options(filter, baseline)?);
+    // A repository's own rules are read during the scan.
+    print_warnings(&env.policies);
     Ok((env, report))
+}
+
+fn print_warnings(policies: &Policies) {
+    policies.take_warnings().iter().for_each(|w| eprintln!("egrix: warning: {w}"));
 }
 
 fn verdict(report: &Report) -> ExitCode {
@@ -72,8 +77,14 @@ pub fn secrets(filter: &Filter, output: &Output, group: Group, show: Option<&str
     report.hosts.clear();
     if let Some(id) = show {
         let secret = find_secret(&report, id)?;
-        let excerpt =
-            context::excerpt(&secret.location.file, secret.location.line, &secret.preview, &env.rules, EXCERPT_RADIUS).unwrap_or_default();
+        let excerpt = context::excerpt(
+            &secret.location.file,
+            secret.location.line,
+            &secret.preview,
+            &env.policies.rules(secret.location.repo.as_ref()),
+            EXCERPT_RADIUS,
+        )
+        .unwrap_or_default();
         print!("{}", report::text::secret_detail(secret, &report, &env.paths, &excerpt, output.reveal, Style::detect()));
         return Ok(ExitCode::SUCCESS);
     }
@@ -91,7 +102,9 @@ pub fn egress(filter: &Filter, output: &Output, show: Option<&str>, all: bool, b
             .locations
             .iter()
             .take(MAX_SHOWN)
-            .map(|l| context::excerpt(&l.file, l.line, &host.host, &env.rules, EXCERPT_RADIUS).unwrap_or_default())
+            .map(|l| {
+                context::excerpt(&l.file, l.line, &host.host, &env.policies.rules(l.repo.as_ref()), EXCERPT_RADIUS).unwrap_or_default()
+            })
             .collect();
         print!("{}", report::text::host_detail(host, &report, &env.paths, &excerpts, Style::detect()));
         return Ok(ExitCode::SUCCESS);
@@ -129,7 +142,7 @@ pub fn fix(filter: &Filter, id: Option<&str>, undo: bool, yes: bool) -> Result<E
     let mut failure = None;
     for s in targets {
         let result =
-            if undo { fix::unmask(&env.rules, &mut env.state, &s.id) } else { fix::mask(&env.paths, &env.rules, &mut env.state, s) };
+            if undo { fix::unmask(&env.policies, &mut env.state, &s.id) } else { fix::mask(&env.paths, &env.policies, &mut env.state, s) };
         match result {
             Ok(files) => done += usize::from(files > 0),
             Err(error) => {
@@ -328,27 +341,63 @@ fn host_target(input: &str) -> Result<String> {
     Ok(host)
 }
 
-pub fn rules(action: &RulesAction) -> Result<ExitCode> {
-    let env = Env::load()?;
-    env.rules.warnings.iter().for_each(|w| eprintln!("egrix: warning: {w}"));
-    match action {
-        RulesAction::List => {
-            for r in env.rules.rules() {
-                println!("{:<7} {:<32} {:<8} {}", r.severity.name(), r.id, if r.bundled { "bundled" } else { "yours" }, r.pattern);
-            }
-            println!("{} active. Add your own in {}.", plural(env.rules.rules().len(), "rule"), env.paths.tilde(&env.paths.rules_dir()));
-        }
-        RulesAction::Test { file } => return rules_test(&env, file),
-    }
-    Ok(ExitCode::SUCCESS)
+/// The repository of the current folder.
+fn here() -> Result<Repo> {
+    Ok(RepoResolver::default().resolve(&std::env::current_dir()?.display().to_string()))
 }
 
-fn rules_test(env: &Env, file: &Path) -> Result<ExitCode> {
+pub fn rules(action: &RulesAction) -> Result<ExitCode> {
+    let env = Env::load()?;
+    let repo = here()?;
+    let result = match action {
+        RulesAction::List => {
+            let (set, base) = (env.policies.rules(Some(&repo)), env.policies.rules(None));
+            for r in set.rules() {
+                let everywhere = base.rules().iter().any(|b| b.id == r.id && b.pattern == r.pattern);
+                let origin = if r.bundled {
+                    "bundled"
+                } else if everywhere {
+                    "yours"
+                } else {
+                    "here"
+                };
+                println!("{:<7} {:<32} {:<8} {}", r.severity.name(), r.id, origin, r.pattern);
+            }
+            let files = env.policies.files(Some(&repo));
+            for (what, list) in [("deny", &files.deny), ("allow", &files.allow)] {
+                for r in list {
+                    println!("{what:<7} {:<32} {:<8} {}", r.glob.text, "file", r.origin);
+                }
+            }
+            println!(
+                "{} and {} active in {}. Add your own in {}, or in {REPO_FILE} at the root of a repository.",
+                plural(set.rules().len(), "rule"),
+                plural(files.deny.len() + files.allow.len(), "file pattern"),
+                repo.name,
+                env.paths.tilde(&env.paths.rules_dir())
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        RulesAction::Test { file } => rules_test(&env, &repo, file),
+        RulesAction::Check { path } => {
+            match Access::live(&env.policies, &std::env::current_dir()?).path(path) {
+                Some(blocked) => println!("blocked  {path}: {}", blocked.why),
+                None => println!("allowed  {path}"),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+    };
+    print_warnings(&env.policies);
+    result
+}
+
+fn rules_test(env: &Env, repo: &Repo, file: &Path) -> Result<ExitCode> {
+    let rules = env.policies.rules(Some(repo));
     let text = std::fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()))?;
     let mut found = 0;
     for (i, line) in text.lines().enumerate() {
-        for hit in env.rules.find(line) {
-            let rule = env.rules.rule(hit.rule);
+        for hit in rules.find(line) {
+            let rule = rules.rule(hit.rule);
             println!("{}:{}  {}  {}", file.display(), i + 1, rule.id, crate::rules::preview(hit.value));
             found += 1;
         }
@@ -426,8 +475,9 @@ impl GuardAction {
 
 pub fn redact(file: Option<&Path>) -> Result<ExitCode> {
     let paths = crate::paths::Paths::from_env()?;
-    let rules = RuleSet::load(&paths.rules_dir());
-    rules.warnings.iter().for_each(|w| eprintln!("egrix: warning: {w}"));
+    let policies = Policies::load(&paths);
+    let rules = policies.rules(Some(&here()?));
+    print_warnings(&policies);
     let input = match file {
         Some(path) => std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?,
         None => {
@@ -466,9 +516,12 @@ pub fn guard(agent: Option<Hook>, action: GuardAction, yes: bool) -> Result<Exit
     std::io::stdin().read_to_string(&mut input).context("cannot read the hook event from stdin")?;
     let event: serde_json::Value = serde_json::from_str(&input).context("the hook event on stdin is not JSON")?;
     let paths = crate::paths::Paths::from_env()?;
-    let rules = RuleSet::load(&paths.rules_dir());
-    rules.warnings.iter().for_each(|w| eprintln!("egrix: warning: {w}"));
-    let answer = guard::answer(agent, &event, &rules);
+    let policies = Policies::load(&paths);
+    let cwd = event.get("cwd").and_then(|v| v.as_str()).map(PathBuf::from).filter(|p| p.is_absolute());
+    let access = Access::live(&policies, &cwd.map_or_else(std::env::current_dir, Ok)?);
+    let rules = access.repo().map_or_else(|| policies.rules(None), |repo| policies.rules_with_values(repo, &access.env_values()));
+    let answer = guard::answer(agent, &event, &rules, &access);
+    print_warnings(&policies);
     if let Some(message) = answer.stderr {
         eprintln!("{message}");
     }

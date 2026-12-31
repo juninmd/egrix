@@ -196,8 +196,10 @@ pub enum HostsAction {
 
 #[derive(Subcommand)]
 pub enum RulesAction {
-    /// Print every active rule
+    /// Print every rule active in the current folder, yours and the repository's included
     List,
+    /// Say whether the guard lets an agent open a file, and which rule decides
+    Check { path: String },
     /// Run the rules over a file and print what they find
     Test { file: PathBuf },
 }

@@ -12,6 +12,7 @@
 
 use crate::model::Secret;
 use crate::paths::Paths;
+use crate::policy::Policies;
 use crate::rules::{self, RuleSet};
 use crate::state::{self, Edit, Masked, State};
 use crate::text::blank_separators;
@@ -26,7 +27,7 @@ pub fn marker(id: &str) -> String {
 /// Mask `secret` in every file that holds it. Returns how many files changed.
 /// A file that cannot be written does not discard the edits already made: they
 /// are recorded in `state` and the first error is returned afterwards.
-pub fn mask(paths: &Paths, rules: &RuleSet, state: &mut State, secret: &Secret) -> Result<usize> {
+pub fn mask(paths: &Paths, policies: &Policies, state: &mut State, secret: &Secret) -> Result<usize> {
     let Some(value) = secret.value.as_deref() else { bail!("{} is already masked", secret.rule) };
     let mut edits = state.masked.get(&secret.id).map(|m| m.edits.clone()).unwrap_or_default();
     let (mut changed, mut failure) = (0, None);
@@ -82,7 +83,7 @@ pub fn mask(paths: &Paths, rules: &RuleSet, state: &mut State, secret: &Secret) 
                 forgotten: false,
             },
         );
-        if let Err(e) = scrub_backups(rules, state, &secret.id, value) {
+        if let Err(e) = scrub_backups(policies, state, &secret.id, value) {
             failure.get_or_insert(e);
         }
     }
@@ -95,14 +96,15 @@ pub fn mask(paths: &Paths, rules: &RuleSet, state: &mut State, secret: &Secret) 
 /// Take `value` out of the backups kept for the other masked secrets. Each
 /// backup must still yield its own secret afterwards, or undo would break; a
 /// backup where that is not so is left as it is.
-fn scrub_backups(rules: &RuleSet, state: &State, id: &str, value: &str) -> Result<()> {
+fn scrub_backups(policies: &Policies, state: &State, id: &str, value: &str) -> Result<()> {
     let marker = marker(id);
     let mut failure = None;
     for (other, record) in state.masked.iter().filter(|(other, r)| other.as_str() != id && !r.forgotten) {
+        let rules = policies.rules(record.location.repo.as_ref());
         for edit in &record.edits {
             let Ok(content) = read(&edit.backup) else { continue };
             let (scrubbed, count) = replace(&content, value, &marker);
-            if count == 0 || originals(rules, &scrubbed, other, 0).is_empty() {
+            if count == 0 || originals(&rules, &scrubbed, other, 0).is_empty() {
                 continue;
             }
             if let Err(e) = write(&edit.backup, &scrubbed) {
@@ -159,11 +161,12 @@ fn backup(paths: &Paths, secret: &Secret, file: &Path, index: usize) -> Result<E
 
 /// Put a masked secret back. Returns how many files were restored. On an error
 /// the record is kept, so a retry can finish the files that were not restored.
-pub fn unmask(rules: &RuleSet, state: &mut State, id: &str) -> Result<usize> {
+pub fn unmask(policies: &Policies, state: &mut State, id: &str) -> Result<usize> {
     let Some(record) = state.masked.get(id) else { bail!("nothing masked with id {id}") };
     if record.forgotten {
         bail!("the backup of {} was deleted with `egrix fix --forget`, so the value cannot be put back", &id[..id.len().min(8)]);
     }
+    let rules = policies.rules(record.location.repo.as_ref());
     let marker = marker(id);
     let (mut restored, mut failure) = (0, None);
     for edit in &record.edits {
@@ -188,7 +191,7 @@ pub fn unmask(rules: &RuleSet, state: &mut State, id: &str) -> Result<usize> {
         // The marker is still in the file, so the record must stay until the
         // original text is back. Dropping it here would leave `[REDACTED:…]` in
         // the transcript for good, with the backup deleted.
-        let originals = originals(rules, &backup, id, markers);
+        let originals = originals(&rules, &backup, id, markers);
         let Some(last) = originals.last() else {
             failure.get_or_insert(anyhow!("{}: the backup no longer contains the secret, so it cannot be restored", edit.file.display()));
             continue;
@@ -351,7 +354,7 @@ mod tests {
             },
         );
 
-        assert!(unmask(&RuleSet::bundled(), &mut state, &id).is_err(), "a file that cannot be read must fail the undo");
+        assert!(unmask(&Policies::bundled(), &mut state, &id).is_err(), "a file that cannot be read must fail the undo");
         assert!(state.masked.contains_key(&id), "the record is kept so a retry can finish");
         assert!(backup.exists(), "the only copy of the original value is not deleted");
     }
@@ -379,7 +382,7 @@ mod tests {
             },
         );
 
-        assert!(unmask(&RuleSet::bundled(), &mut state, id).is_err());
+        assert!(unmask(&Policies::bundled(), &mut state, id).is_err());
         assert!(state.masked.contains_key(id), "the record is kept so a retry can finish");
         assert!(read(&file).unwrap().contains(&marker(id)), "the marker is not removed without the original");
     }
@@ -444,7 +447,7 @@ mod tests {
         };
         let mut state = State::default();
 
-        let error = mask(&paths, &RuleSet::bundled(), &mut state, &secret).unwrap_err();
+        let error = mask(&paths, &Policies::bundled(), &mut state, &secret).unwrap_err();
         assert!(format!("{error:#}").contains("missing.jsonl"), "{error:#}");
         assert!(state.masked.contains_key(&secret.id), "the successful edit must be recorded");
         assert!(!read(&good).unwrap().contains(value));

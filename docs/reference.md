@@ -209,8 +209,35 @@ Optional fields: `capture` (the group that holds the secret), `min_entropy`, and
 `exclude`, a pattern for values that match but are not secret. The bundled AWS
 rules use it to skip the keys in AWS's documentation (`AKIAIOSFODNN7EXAMPLE`).
 
-Rules are read only from your own configuration directory, never from the
-repository being scanned, so a cloned project cannot switch detection off.
+### For one repository
+
+Two ways, and both count in the scan and in the guard:
+
+- `repo = "github.com/acme/*"` on an entry in your own rules: a name, remote or
+  path, `*` allowed.
+- `.egrix.toml` at the root of the repository, committed for the whole team.
+
+```toml
+# .egrix.toml
+[[rules]]
+id = "acme-internal-token"
+pattern = '''acme_[A-Za-z0-9]{32}'''
+
+[[files]]
+deny = ["config/prod/**"]
+reason = "production credentials"
+```
+
+`.egrix.toml` can only add rules. It cannot replace one, or allow a file, so a
+cloned project cannot switch detection off. `[[files]]` is described in
+[guard.md](guard.md#your-own-files); `egrix rules list` shows what is active in
+the current folder.
+
+### Files the agents tried to open
+
+`egrix scan` also lists the tool calls on record that named a credentials file,
+and whether the guard refused them. It reads Claude Code, Codex and opencode
+calls. An attempt does not change the exit code.
 
 ## Updates
 
@@ -235,6 +262,7 @@ installs) and `EGRIX_NO_UPDATE=1` (no checks at all; `CI=true` also skips them).
 | --- | --- |
 | `~/.config/egrix/hosts.toml` | your allow and deny lists |
 | `~/.config/egrix/rules/*.toml` | your rules |
+| `.egrix.toml` in a repository | the team's rules, which only add protection |
 | `~/.config/egrix/state.json` | baseline, what you rotated, masked or ignored, and the providers' last answers |
 | `~/.config/egrix/update.json` | last update check, latest release and the auto-install setting |
 | `~/.local/share/egrix/backup/` | originals of masked files |

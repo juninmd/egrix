@@ -8,6 +8,8 @@
 //! - `report`: text, HTML, JSON and SARIF renderings of one `Report`.
 //! - `scan`: reads the transcripts and builds the `Report`.
 //! - `guard`: answers agent hooks live, with the same rules a scan uses.
+//! - `policy`, `access`: the user's and repositories' own rules, and which
+//!   files a tool call may reach under them.
 //! - `sources`, `git`, `rules`, `hosts`, `text`, `context`, `fix`: the pieces a scan
 //!   and its follow-up actions are made of. Each is pure or owns one kind of
 //!   I/O, and none depends on the layers above.
@@ -16,6 +18,7 @@
 //! - `rotate`: the page where each provider replaces a credential.
 //! - `model`, `state`, `paths`, `time`: shared types and persistence.
 
+mod access;
 mod baseline;
 mod cli;
 mod commands;
@@ -27,6 +30,7 @@ mod guard_setup;
 mod hosts;
 mod model;
 mod paths;
+mod policy;
 #[cfg(feature = "tui")]
 mod record;
 mod report;
