@@ -393,7 +393,8 @@ impl App {
                 loc.repo_name(),
                 time::format(loc.day)
             ),
-            excerpt: record::read(&loc.file, loc.line, needle, &self.env.rules, EXCERPT_RADIUS).unwrap_or_default(),
+            excerpt: record::read(&loc.file, loc.line, needle, &self.env.policies.rules(loc.repo.as_ref()), EXCERPT_RADIUS)
+                .unwrap_or_default(),
         }
     }
 
@@ -611,7 +612,7 @@ impl App {
                 let mut failure = None;
                 for id in ids {
                     let Some(secret) = self.report.secrets.iter().find(|s| s.id == id).cloned() else { continue };
-                    let result = fix::mask(&self.env.paths, &self.env.rules, &mut self.env.state, &secret);
+                    let result = fix::mask(&self.env.paths, &self.env.policies, &mut self.env.state, &secret);
                     self.env.state.known.insert(id.clone());
                     self.revealed.remove(&id);
                     if let Err(error) = result {
@@ -627,7 +628,7 @@ impl App {
             Pending::Unmask(ids) => {
                 let mut failure = None;
                 for id in ids {
-                    if let Err(error) = fix::unmask(&self.env.rules, &mut self.env.state, &id) {
+                    if let Err(error) = fix::unmask(&self.env.policies, &mut self.env.state, &id) {
                         failure.get_or_insert(error);
                     }
                 }
@@ -660,7 +661,7 @@ pub(super) mod tests {
     use crate::hosts::HostLists;
     use crate::model::{Agent, Location, Progress, Repo};
     use crate::paths::Paths;
-    use crate::rules::RuleSet;
+    use crate::policy::Policies;
 
     fn secret(repo: &str, day: time::Day, last_seen: time::Day) -> Secret {
         let repo = Repo { name: repo.into(), path: format!("/src/{repo}"), remote: None };
@@ -683,7 +684,7 @@ pub(super) mod tests {
     fn app(dir: &std::path::Path, secrets: Vec<Secret>) -> App {
         let env = Env {
             paths: Paths { home: dir.to_path_buf(), config: dir.join("config"), data: dir.join("data") },
-            rules: RuleSet::bundled(),
+            policies: Policies::bundled(),
             hosts: HostLists::default(),
             state: State::default(),
         };

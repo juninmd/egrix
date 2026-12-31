@@ -2,25 +2,29 @@
 //! rule set is testable without touching the filesystem.
 
 use crate::model::Severity;
+use crate::policy::FileSpec;
 use crate::text::blank_separators;
 use regex::{Regex, RegexSet};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const BUNDLED: &str = include_str!("../assets/rules/secrets.toml");
 
-#[derive(Deserialize)]
-struct RuleFile {
+/// One rule file, the user's or a repository's.
+#[derive(Default, Deserialize)]
+pub struct RuleFile {
     #[serde(default)]
-    rules: Vec<RuleSpec>,
+    pub rules: Vec<RuleSpec>,
+    #[serde(default)]
+    pub files: Vec<FileSpec>,
 }
 
-#[derive(Deserialize)]
-struct RuleSpec {
-    id: String,
+#[derive(Clone, Deserialize)]
+pub struct RuleSpec {
+    pub id: String,
     pattern: String,
     #[serde(default)]
     severity: Severity,
@@ -29,6 +33,16 @@ struct RuleSpec {
     #[serde(default)]
     min_entropy: f64,
     exclude: Option<String>,
+    /// Only in this repository, in the user's own files.
+    pub repo: Option<String>,
+}
+
+impl RuleSpec {
+    /// A rule that matches exactly these values.
+    pub fn literals(id: &str, values: &[String]) -> Self {
+        let pattern = values.iter().map(|v| regex::escape(v)).collect::<Vec<_>>().join("|");
+        Self { id: id.to_string(), pattern, severity: Severity::High, capture: 0, min_entropy: 0.0, exclude: None, repo: None }
+    }
 }
 
 pub struct Rule {
@@ -62,30 +76,12 @@ pub struct RuleSet {
 impl RuleSet {
     #[cfg(test)]
     pub fn bundled() -> Self {
-        Self::build(parse(BUNDLED, "bundled rules").unwrap_or_default(), Vec::new(), Vec::new())
+        Self::with(Vec::new())
     }
 
-    /// Bundled rules plus every `*.toml` in the user's rules directory. A user
-    /// rule with a bundled id replaces it.
-    pub fn load(user_dir: &Path) -> Self {
-        let bundled = parse(BUNDLED, "bundled rules").unwrap_or_default();
-        let (mut user, mut warnings) = (Vec::new(), Vec::new());
-        let mut files: Vec<_> = std::fs::read_dir(user_dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "toml"))
-            .collect();
-        files.sort();
-        for path in files {
-            let name = path.display().to_string();
-            match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|c| parse(&c, &name)) {
-                Ok(specs) => user.extend(specs),
-                Err(e) => warnings.push(e),
-            }
-        }
-        Self::build(bundled, user, warnings)
+    /// Bundled rules plus `user`. A user rule with a bundled id replaces it.
+    pub fn with(user: Vec<RuleSpec>) -> Self {
+        Self::build(parse(BUNDLED, "bundled rules").map(|f| f.rules).unwrap_or_default(), user, Vec::new())
     }
 
     fn build(bundled: Vec<RuleSpec>, user: Vec<RuleSpec>, mut warnings: Vec<String>) -> Self {
@@ -221,8 +217,29 @@ impl RuleSet {
     }
 }
 
-fn parse(content: &str, origin: &str) -> Result<Vec<RuleSpec>, String> {
-    toml::from_str::<RuleFile>(content).map(|f| f.rules).map_err(|e| format!("{origin}: {}", e.message()))
+/// Every `*.toml` in the user's rules directory, in name order, and what was
+/// wrong with the ones that could not be read.
+pub fn read_dir(dir: &Path) -> (Vec<(PathBuf, RuleFile)>, Vec<String>) {
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+        .collect();
+    paths.sort();
+    let (mut files, mut warnings) = (Vec::new(), Vec::new());
+    for path in paths {
+        match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|c| parse(&c, &path.display().to_string())) {
+            Ok(file) => files.push((path, file)),
+            Err(e) => warnings.push(e),
+        }
+    }
+    (files, warnings)
+}
+
+pub fn parse(content: &str, origin: &str) -> Result<RuleFile, String> {
+    toml::from_str::<RuleFile>(content).map_err(|e| format!("{origin}: {}", e.message()))
 }
 
 /// Stable id for a secret: safe to store and print, useless for recovering it.
@@ -494,7 +511,7 @@ mod tests {
 
     #[test]
     fn empty_captures_are_not_secrets() {
-        let user = parse("[[rules]]\nid='maybe'\npattern='token=(\\w*)'\ncapture=1", "t").unwrap();
+        let user = parse("[[rules]]\nid='maybe'\npattern='token=(\\w*)'\ncapture=1", "t").unwrap().rules;
         let set = RuleSet::build(Vec::new(), user, Vec::new());
         assert!(set.find("token=").is_empty());
         assert_eq!(set.find("token=abc").len(), 1);
@@ -502,8 +519,8 @@ mod tests {
 
     #[test]
     fn user_rule_replaces_a_bundled_id_and_bad_rules_warn() {
-        let user = parse("[[rules]]\nid='jwt'\npattern='NEVER'\n[[rules]]\nid='bad'\npattern='('", "t").unwrap();
-        let set = RuleSet::build(parse(BUNDLED, "b").unwrap(), user, Vec::new());
+        let user = parse("[[rules]]\nid='jwt'\npattern='NEVER'\n[[rules]]\nid='bad'\npattern='('", "t").unwrap().rules;
+        let set = RuleSet::build(parse(BUNDLED, "b").unwrap().rules, user, Vec::new());
         assert_eq!(set.warnings.len(), 1);
         let jwt = set.rules().iter().find(|r| r.id == "jwt").unwrap();
         assert!(!jwt.bundled && jwt.pattern == "NEVER");

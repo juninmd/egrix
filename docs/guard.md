@@ -8,7 +8,8 @@
    before the model receives it.
 2. **Tool calls.** A tool call is denied when one of its path arguments
    (`file_path`, `filePath`, `path`, `Path`, …) or a word of its shell command
-   (`command`, `CommandLine`) names a file that usually holds credentials.
+   (`command`, `CommandLine`) names a file that usually holds credentials, or
+   one [you or the repository listed](#your-own-files).
 3. **Tool output.** When a tool's result holds a credential (a command that
    printed a token, a config file the path check does not know), each value is
    replaced with `[REDACTED:<rule>]` before the model reads it, and you get a
@@ -70,18 +71,60 @@ count. Restart the agent after installing.
 
 | Kind | Matches |
 | --- | --- |
-| Environment files | `.env`, `.env.*`, `*.env`; not `.env.example`, `.env.sample`, `.env.template`, `.env.dist`, `example.env`, `.envrc` |
+| Environment files | `.env`, `.env.*`, `*.env`, `.dev.vars`; not `.env.example`, `.env.sample`, `.env.template`, `.env.dist`, `example.env`, `.envrc` |
 | SSH and PGP | anything under `.ssh/` except `*.pub`, `known_hosts`, `config`, `authorized_keys`; `id_rsa`, `id_ed25519`, …; anything under `.gnupg/` |
 | Key stores | `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.ppk`, `*.kdbx` |
-| Token files | `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `.pgpass`, `.htpasswd`, `.vault-token`, `credentials.json`, `application_default_credentials.json`, `secrets.json`, `secrets.y(a)ml` |
+| Terraform | `*.tfstate`, `*.tfstate.backup`, `*.tfvars`, `*.tfvars.json`, `.terraformrc`, `credentials.tfrc.json` |
+| Agents' own logins | `.claude/.credentials.json`, `.codex/auth.json`, `opencode/auth.json`, `oauth_creds.json` |
+| History and processes | `.bash_history`, `.zsh_history`, `fish_history`, `.psql_history`, `.mysql_history`, `/proc/*/environ` |
+| Token files | `credentials.(yml\|yaml\|toml\|xml)`, service account and `client_secret*.json` keys, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `.pgpass`, `.htpasswd`, `.vault-token`, `credentials.json`, `application_default_credentials.json`, `secrets.json`, `secrets.y(a)ml` |
 | Cloud and registries | `.aws/credentials`, `.docker/config.json`, `.kube/config`, `gh/hosts.yml`, gcloud credential and token files, Azure token files |
 
 Shell commands are split into words, so `cat .env`, `source .env.local` and
 `curl -F f=@id_ed25519` are denied while `cp .env.example settings.txt` is not.
-A trailing wildcard counts (`cat .env*`). JavaScript's `process.env` and
+Quotes and backslashes inside a name do not hide it (`cat .en""v`), wildcards
+are expanded against the disk (`cat .e*`), links are followed to the file they
+lead to, and `cd` is taken into account. `.ssh`, `.gnupg` and `.aws` are
+protected as whole folders, except for commands that only list names (`ls`). JavaScript's `process.env` and
 `import.meta.env`, and `jq` field selectors such as `.data.key`, are not files
 and go through. Copying onto a protected name (`cp .env.example .env`) is denied too: the hook
 cannot tell a read from a write in a shell command.
+
+## Your own files
+
+Add `[[files]]` to any `*.toml` in `~/.config/egrix/rules/`, or to `.egrix.toml`
+at the root of a repository:
+
+```toml
+[[files]]
+deny = ["*.dump", "config/prod/**"]
+reason = "production data"
+
+[[files]]                          # only in your own rules, not in .egrix.toml
+allow = [".env.test"]
+repo = "github.com/acme/shop"      # name, remote or path; * is allowed
+```
+
+- Without a `/`, a pattern is a file or folder name at any depth. With one, it
+  is a path: from the repository root in `.egrix.toml` and in entries with
+  `repo`, at any depth otherwise. `~/` is your home. `*` stays inside a folder,
+  `**` crosses them, and case does not matter.
+- `allow` wins over every `deny`, the built-in list included. Claude Code's own
+  `Read` deny rules, which `--install` adds, still apply: remove the matching
+  one there too.
+- `.egrix.toml` came with the clone, so it can only add protection. Its `allow`
+  entries, and rules that reuse an existing id, are skipped with a warning.
+- Agents may not open `~/.config/egrix`, so they cannot allow themselves a file.
+- `egrix rules check <path>` says whether a file is blocked and by which rule.
+
+## Values from `.env`
+
+The guard reads the environment files at the repository root and in the current
+folder, and hides their secret values wherever they show up: `printenv`,
+`docker compose config`, a script that opens the file. It takes values of eight
+characters or more whose key looks like a secret (`KEY`, `TOKEN`, `SECRET`,
+`PASS`, …), and marks them `[REDACTED:env-file-value]`. Nothing is stored. A
+file you `allow` is left out.
 
 ## Claude Code
 
@@ -209,7 +252,10 @@ credential, send a new prompt without it to continue.
 ## What this cannot do
 
 - Rules find known credential shapes. A password with no recognizable shape
-  goes through.
+  goes through, unless it is in an environment file of the repository.
+- The file check reads names. A command that builds the name while it runs
+  (`python -c "open('.e' + 'nv')"`, a shell variable) gets past it; what it
+  prints is still redacted, what it sends elsewhere is not seen.
 - A hook sees only what the agent shows it. A secret that reaches the model
   some other way (a subagent, an agent without a tool-output hook) is caught
   later by `egrix scan`, not here.

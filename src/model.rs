@@ -213,6 +213,18 @@ impl Host {
     }
 }
 
+/// A credentials file that a tool call on record named.
+#[derive(Clone, Debug, Serialize)]
+pub struct FileAccess {
+    pub path: String,
+    pub reason: String,
+    pub location: Location,
+    pub last_seen: Day,
+    pub occurrences: usize,
+    /// How many of the calls the guard refused.
+    pub blocked: usize,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Report {
     pub scanned_files: usize,
@@ -222,6 +234,8 @@ pub struct Report {
     pub today: Day,
     pub secrets: Vec<Secret>,
     pub hosts: Vec<Host>,
+    /// Credentials files the agents' tool calls reached for, newest first.
+    pub files: Vec<FileAccess>,
     /// Resolved secrets whose backup, with the original value, is still on disk.
     pub resolved_backups: usize,
 }

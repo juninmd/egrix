@@ -22,8 +22,13 @@ impl RepoResolver {
     }
 }
 
+/// The repository folder that holds `path`.
+pub fn root(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|dir| dir.join(".git").exists())
+}
+
 fn lookup(cwd: &Path) -> Repo {
-    let root = cwd.ancestors().find(|dir| dir.join(".git").exists());
+    let root = root(cwd);
     let base = root.unwrap_or(cwd);
     Repo {
         name: base.file_name().map_or_else(|| base.display().to_string(), |n| n.to_string_lossy().into_owned()),

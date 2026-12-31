@@ -12,8 +12,9 @@
 //! - a tool's output (a command that printed a token, a file read under a
 //!   name the path check does not know) is redacted before the model reads it.
 
+use crate::access::Access;
 use crate::rules::{self, RuleSet};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 /// Agents whose hooks `egrix guard` speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -56,21 +57,21 @@ pub struct Finding {
     pub preview: String,
 }
 
-pub fn answer(hook: Hook, event: &Value, rules: &RuleSet) -> Answer {
+pub fn answer(hook: Hook, event: &Value, rules: &RuleSet, access: &Access) -> Answer {
     match hook {
-        Hook::Claude => claude(event, rules),
-        Hook::Codex => codex(event, rules),
-        Hook::Gemini => gemini(event, rules),
-        Hook::Copilot => copilot(event, rules),
-        Hook::Opencode => opencode(event, rules),
-        Hook::Antigravity => antigravity(event, rules),
+        Hook::Claude => claude(event, rules, access),
+        Hook::Codex => codex(event, rules, access),
+        Hook::Gemini => gemini(event, rules, access),
+        Hook::Copilot => copilot(event, rules, access),
+        Hook::Opencode => opencode(event, rules, access),
+        Hook::Antigravity => antigravity(event, rules, access),
     }
 }
 
 /// Claude Code. A blocked prompt never reaches the model; with
 /// `suppressOriginalPrompt` the block message does not echo it either.
 /// Copilot CLI also reads `.claude/settings.json`, in this same format.
-fn claude(event: &Value, rules: &RuleSet) -> Answer {
+fn claude(event: &Value, rules: &RuleSet, access: &Access) -> Answer {
     match str_field(event, "hook_event_name") {
         Some("UserPromptSubmit") => {
             let found = findings(rules, str_field(event, "prompt").unwrap_or_default());
@@ -83,7 +84,7 @@ fn claude(event: &Value, rules: &RuleSet) -> Answer {
                 "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": true },
             }))
         }
-        Some("PreToolUse") => match event.get("tool_input").and_then(denial) {
+        Some("PreToolUse") => match event.get("tool_input").and_then(|a| access.denial(a)) {
             Some(reason) => Answer::out(json!({
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
@@ -119,7 +120,7 @@ fn claude(event: &Value, rules: &RuleSet) -> Answer {
 /// Codex CLI. The events are Claude Code's, the answers are not: it has no
 /// field that rewrites a tool's output, but the reason of a `PostToolUse`
 /// block replaces the result, so the redacted output travels there.
-fn codex(event: &Value, rules: &RuleSet) -> Answer {
+fn codex(event: &Value, rules: &RuleSet, access: &Access) -> Answer {
     match str_field(event, "hook_event_name") {
         Some("UserPromptSubmit") => {
             let found = findings(rules, str_field(event, "prompt").unwrap_or_default());
@@ -132,8 +133,8 @@ fn codex(event: &Value, rules: &RuleSet) -> Answer {
             let input = event.get("tool_input");
             let reason = match (str_field(event, "tool_name"), input.and_then(|i| str_field(i, "command"))) {
                 // The command is a patch: its body is text, only its headers name files.
-                (Some("apply_patch"), Some(patch)) => patch_denial(patch),
-                _ => input.and_then(denial),
+                (Some("apply_patch"), Some(patch)) => access.patch_denial(patch),
+                _ => input.and_then(|i| access.denial(i)),
             };
             match reason {
                 Some(reason) => Answer::out(json!({
@@ -159,7 +160,7 @@ fn codex(event: &Value, rules: &RuleSet) -> Answer {
 
 /// Gemini CLI. `deny` on `BeforeAgent` also drops the prompt from the history;
 /// on `AfterTool` its reason replaces the result the model reads.
-fn gemini(event: &Value, rules: &RuleSet) -> Answer {
+fn gemini(event: &Value, rules: &RuleSet, access: &Access) -> Answer {
     match str_field(event, "hook_event_name") {
         Some("BeforeAgent") => {
             let found = findings(rules, str_field(event, "prompt").unwrap_or_default());
@@ -168,7 +169,7 @@ fn gemini(event: &Value, rules: &RuleSet) -> Answer {
             }
             Answer::out(json!({ "decision": "deny", "reason": prompt_message(&found) }))
         }
-        Some("BeforeTool") => match event.get("tool_input").and_then(denial) {
+        Some("BeforeTool") => match event.get("tool_input").and_then(|a| access.denial(a)) {
             Some(reason) => Answer::out(json!({ "decision": "deny", "reason": reason })),
             None => Answer::out(json!({})),
         },
@@ -200,9 +201,9 @@ fn replaced_output(rules: &RuleSet, response: &Value, tool: &str) -> Option<(Str
 /// fired. `userPromptSubmitted` cannot block from a config file (its output is
 /// dropped), so the prompt is redacted in `userPromptTransformed` instead, the
 /// one prompt hook that may rewrite what the model receives.
-fn copilot(event: &Value, rules: &RuleSet) -> Answer {
+fn copilot(event: &Value, rules: &RuleSet, access: &Access) -> Answer {
     if event.get("hook_event_name").is_some() {
-        return claude(event, rules);
+        return claude(event, rules, access);
     }
     // `postToolUse`: `modifiedResult` replaces what the model reads, and the
     // reference says config-file command hooks may return it.
@@ -227,7 +228,7 @@ fn copilot(event: &Value, rules: &RuleSet) -> Answer {
             Some(v) => v.clone(),
             None => Value::Null,
         };
-        return match denial(&args) {
+        return match access.denial(&args) {
             Some(reason) => Answer::out(json!({ "permissionDecision": "deny", "permissionDecisionReason": reason })),
             None => Answer::none(),
         };
@@ -255,7 +256,7 @@ fn copilot(event: &Value, rules: &RuleSet) -> Answer {
 /// - `{"event":"redact","texts":[..]}` -> `{"texts":[..],"findings":[..],"message":..}`;
 ///   `"tool":"bash"` marks the texts as that tool's output
 /// - `{"event":"tool","tool":"read","args":{..}}` -> `{"deny":"reason"}` or `{}`
-fn opencode(event: &Value, rules: &RuleSet) -> Answer {
+fn opencode(event: &Value, rules: &RuleSet, access: &Access) -> Answer {
     match str_field(event, "event") {
         Some("redact") => {
             let texts: Vec<&str> = event.get("texts").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
@@ -269,7 +270,7 @@ fn opencode(event: &Value, rules: &RuleSet) -> Answer {
             });
             Answer::out(json!({ "texts": out, "findings": ids, "message": message }))
         }
-        Some("tool") => match event.get("args").and_then(denial) {
+        Some("tool") => match event.get("args").and_then(|a| access.denial(a)) {
             Some(reason) => Answer::out(json!({ "deny": reason })),
             None => Answer::out(json!({})),
         },
@@ -280,7 +281,7 @@ fn opencode(event: &Value, rules: &RuleSet) -> Answer {
 /// Antigravity. `PreInvocation` runs before every model call and can stop it;
 /// `PreToolUse` must always return a `decision`, and `allow` hands the call to
 /// the normal permission flow.
-fn antigravity(event: &Value, rules: &RuleSet) -> Answer {
+fn antigravity(event: &Value, rules: &RuleSet, access: &Access) -> Answer {
     match str_field(event, "hookEventName") {
         Some("PreInvocation") => {
             let found = findings(rules, str_field(event, "lastUserInput").unwrap_or_default());
@@ -303,7 +304,7 @@ fn antigravity(event: &Value, rules: &RuleSet) -> Answer {
         }
         Some("PreToolUse") => {
             let args = event.pointer("/toolCall/args").cloned().unwrap_or(Value::Null);
-            match denial(&args) {
+            match access.denial(&args) {
                 Some(reason) => Answer::out(json!({ "decision": "deny", "reason": reason })),
                 None => Answer::out(json!({ "decision": "allow" })),
             }
@@ -424,170 +425,19 @@ fn redacted_message(found: &[Finding]) -> String {
     format!("egrix redacted {} from the prompt: {}", credentials(found.len()), listing(found))
 }
 
-/// Argument names that hold a file or directory, across agents: Claude
-/// (`file_path`, `path`, `notebook_path`), opencode (`filePath`), Copilot
-/// (`path`), Antigravity (`Path`, `AbsolutePath`, `TargetFile`), Gemini
-/// (`file_path`, `absolute_path`, `include`).
-const PATH_KEYS: &[&str] =
-    &["file_path", "filepath", "path", "paths", "notebook_path", "absolutepath", "absolute_path", "include", "targetfile", "file", "files"];
-/// Argument names that hold a shell command line.
-const COMMAND_KEYS: &[&str] = &["command", "commandline", "cmd", "script"];
-
-/// Why a tool call should not run, if it touches a credentials file.
-pub fn denial(args: &Value) -> Option<String> {
-    let mut reason = None;
-    visit(args, &mut |key, value| {
-        if reason.is_some() {
-            return;
-        }
-        let key = key.to_ascii_lowercase();
-        let hit = if PATH_KEYS.contains(&key.as_str()) {
-            sensitive_path(value).map(|why| (value.to_string(), why))
-        } else if COMMAND_KEYS.contains(&key.as_str()) {
-            command_denial(value)
-        } else {
-            None
-        };
-        if let Some((path, why)) = hit {
-            reason = Some(denial_message(&path, why));
-        }
-    });
-    reason
-}
-
-fn denial_message(path: &str, why: &str) -> String {
-    format!("egrix blocked access to `{path}`: {why}. Ask the user for the specific non-secret value you need instead of reading the file.")
-}
-
-/// The first word of a shell command that names a credentials file, and why.
-fn command_denial(command: &str) -> Option<(String, &'static str)> {
-    let program = |w: &str| w.rsplit('/').next().is_some_and(|p| ["jq", "yq", "gojq"].contains(&p));
-    let queries_json = words(command).any(program);
-    words(command)
-        .filter(|w| !is_js_env(w))
-        // `jq .key` and `jq .data.key` select a field, they do not open a file.
-        .filter(|w| !(queries_json && w.starts_with('.') && w.ends_with(".key") && !w.contains('/')))
-        .find_map(|w| sensitive_path(w).map(|why| (w.to_string(), why)))
-}
-
-/// `process.env` and its kin: a JavaScript expression in a `node -e` or a
-/// `grep`, not a file called `process.env`.
-fn is_js_env(word: &str) -> bool {
-    let expression = word.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
-    ["process.env", "import.meta.env", "Deno.env", "Bun.env"]
-        .iter()
-        .any(|e| expression.strip_suffix(e).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
-}
-
-/// Why a Codex `apply_patch` should not run, from the files its headers name.
-fn patch_denial(patch: &str) -> Option<String> {
-    const HEADERS: [&str; 4] = ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "];
-    patch
-        .lines()
-        .filter_map(|line| HEADERS.iter().find_map(|h| line.trim_start().strip_prefix(h)))
-        .find_map(|path| sensitive_path(path.trim()).map(|why| denial_message(path.trim(), why)))
-}
-
-/// Calls `f(key, string)` for every string value under an object key,
-/// including strings inside arrays under that key.
-fn visit(v: &Value, f: &mut impl FnMut(&str, &str)) {
-    fn strings<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
-        match v {
-            Value::String(s) => out.push(s),
-            Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
-            _ => {}
-        }
-    }
-    match v {
-        Value::Object(map) => visit_map(map, f),
-        Value::Array(a) => a.iter().for_each(|x| visit(x, f)),
-        _ => {}
-    }
-    fn visit_map(map: &Map<String, Value>, f: &mut impl FnMut(&str, &str)) {
-        for (k, v) in map {
-            let mut found = Vec::new();
-            strings(v, &mut found);
-            found.into_iter().for_each(|s| f(k, s));
-            if v.is_object() || v.is_array() {
-                visit(v, f);
-            }
-        }
-    }
-}
-
-/// The words of a shell command that could be paths: split on whitespace,
-/// quotes and shell operators, with a leading `@` (curl uploads) removed.
-fn words(command: &str) -> impl Iterator<Item = &str> {
-    command
-        .split(|c: char| c.is_whitespace() || "'\"`;|&<>(){}=,".contains(c))
-        .map(|w| w.trim_start_matches('@'))
-        .filter(|w| !w.is_empty() && !w.starts_with('-'))
-}
-
-/// Endings of a `.env`-style name that mark a template, not real values.
-const TEMPLATE_SUFFIXES: &[&str] = &["example", "sample", "template", "dist", "defaults", "schema", "test.example"];
-
-/// Why `path` usually holds credentials, if it does. Matches on the file name
-/// and its parent directories, never on file contents.
-pub fn sensitive_path(path: &str) -> Option<&'static str> {
-    let norm = path.replace('\\', "/");
-    let parts: Vec<&str> = norm.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
-    // `.env*` opens `.env` too, so a trailing wildcard does not hide the name.
-    let name = parts.last()?.trim_end_matches(['*', '?']).to_ascii_lowercase();
-    let parent = |dir: &str| parts.len() >= 2 && parts[parts.len() - 2].eq_ignore_ascii_case(dir);
-    let under = |dir: &str| parts[..parts.len() - 1].iter().any(|p| p.eq_ignore_ascii_case(dir));
-
-    let is_template = TEMPLATE_SUFFIXES.iter().any(|s| name.ends_with(&format!(".{s}")) || name.starts_with(&format!("{s}.")));
-    if (name == ".env" || name.starts_with(".env.") || name.ends_with(".env")) && !is_template && name != ".envrc" {
-        return Some("environment files hold credentials");
-    }
-    if under(".ssh") {
-        let public = name.ends_with(".pub") || ["known_hosts", "known_hosts.old", "config", "authorized_keys"].contains(&name.as_str());
-        return (!public).then_some("SSH private keys live in ~/.ssh");
-    }
-    if name.starts_with("id_") && ["rsa", "dsa", "ecdsa", "ed25519", "ecdsa_sk", "ed25519_sk"].contains(&&name[3..]) {
-        return Some("this is an SSH private key");
-    }
-    if under(".gnupg") {
-        return Some("GnuPG keys live in ~/.gnupg");
-    }
-    let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or_default();
-    if ["pem", "key", "p12", "pfx", "jks", "keystore", "ppk", "kdbx"].contains(&ext) {
-        return Some("key and certificate stores hold private keys");
-    }
-    let named = [
-        ".netrc",
-        "_netrc",
-        ".npmrc",
-        ".pypirc",
-        ".git-credentials",
-        ".pgpass",
-        ".htpasswd",
-        ".vault-token",
-        "credentials.json",
-        "application_default_credentials.json",
-        "secrets.json",
-        "secrets.yaml",
-        "secrets.yml",
-    ];
-    if named.contains(&name.as_str()) {
-        return Some("this file usually holds tokens or passwords");
-    }
-    if (parent(".aws") && name == "credentials")
-        || (parent(".docker") && name == "config.json")
-        || (parent(".kube") && name == "config")
-        || (parent("gh") && name == "hosts.yml")
-        || (under("gcloud") && (name.contains("credentials") || name.contains("token")))
-        || (parent(".azure") && name.contains("token"))
-    {
-        return Some("this file holds cloud or registry credentials");
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::sensitive_path;
+    use crate::policy::Policies;
+
+    fn answer(hook: Hook, event: &Value, rules: &RuleSet) -> Answer {
+        super::answer(hook, event, rules, &Access::recorded(&Policies::bundled(), None, None))
+    }
+
+    fn denial(args: &Value) -> Option<String> {
+        Access::recorded(&Policies::bundled(), None, None).denial(args)
+    }
 
     /// Built at run time so this file never holds something that looks like
     /// a live credential.
@@ -808,7 +658,7 @@ mod tests {
     fn redact_terminates_when_the_marker_contains_the_matched_value() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("word.toml"), "[[rules]]\nid = 'word'\npattern = 'REDACTED'\n").unwrap();
-        let custom = RuleSet::load(dir.path());
+        let custom = RuleSet::with(rules::read_dir(dir.path()).0.remove(0).1.rules);
         assert_eq!(redact(&custom, "say REDACTED now"), "say [REDACTED:word] now");
     }
 

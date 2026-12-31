@@ -73,7 +73,32 @@ pub fn summary(r: &Report, reveal: bool, st: Style) -> String {
         let _ = writeln!(out, "\n{}", st.bold("Flagged hosts"));
         out.push_str(&host_rows(&flagged, r, st));
     }
+    out.push_str(&file_rows(r, st));
     out.push_str(&next_step(r, st));
+    out
+}
+
+/// Files listed in the summary; the JSON has all of them.
+const MAX_FILES: usize = 10;
+
+fn file_rows(r: &Report, st: Style) -> String {
+    let mut out = String::new();
+    if r.files.is_empty() {
+        return out;
+    }
+    let _ = writeln!(out, "\n{}", st.bold("Credentials files the agents tried to open"));
+    for f in r.files.iter().take(MAX_FILES) {
+        let outcome = match f.blocked {
+            0 => st.bad("not blocked"),
+            n if n == f.occurrences => st.good("blocked"),
+            n => st.warn(&format!("{n} blocked")),
+        };
+        let _ = writeln!(out, "  {}  {}  {}, {outcome}", f.path, f.location.repo_name(), plural(f.occurrences, "call"));
+        let _ = writeln!(out, "    {}", st.dim(&f.reason));
+    }
+    if r.files.len() > MAX_FILES {
+        let _ = writeln!(out, "  {}", st.dim(&format!("{} more in --json", r.files.len() - MAX_FILES)));
+    }
     out
 }
 

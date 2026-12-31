@@ -30,7 +30,7 @@ Camadas, de fora para dentro. Uma camada não depende das que estão acima dela.
 | Entrada | `main.rs` (dashboard num terminal, texto fora dele), `cli.rs` (só argumentos), `commands.rs` (uma função por comando), `tui/` (`app` estado, `ui` desenho, `theme` cores, `mod` teclas) |
 | Saída | `report/`: `text`, `json`, `sarif`, `html`, todos do mesmo `Report` |
 | Scan | `scan.rs`: transcripts entram, `Report` sai; não imprime nada |
-| Domínio | `sources.rs` (onde cada agente guarda o histórico), `rules.rs` (regras e redação), `hosts.rs` (vereditos), `guard.rs` (resposta aos hooks e `redact`), `guard_setup.rs` (`--status`, `--install`), `fix.rs` (máscara e undo), `baseline.rs` (arquivo de baseline do time), `context.rs` (trecho redigido, em uma linha por registro), `record.rs` (o mesmo trecho legível e em JSON, para o dashboard), `verify.rs` (pergunta ao provedor), `rotate.rs` (página de rotação de cada provedor), `git.rs` (diretório -> repositório) |
+| Domínio | `sources.rs` (onde cada agente guarda o histórico), `rules.rs` (regras e redação), `policy.rs` (regras do usuário e do repositório), `access.rs` (que arquivos uma tool call alcança), `hosts.rs` (vereditos), `guard.rs` (resposta aos hooks e `redact`), `guard_setup.rs` (`--status`, `--install`), `fix.rs` (máscara e undo), `baseline.rs` (arquivo de baseline do time), `context.rs` (trecho redigido, em uma linha por registro), `record.rs` (o mesmo trecho legível e em JSON, para o dashboard), `verify.rs` (pergunta ao provedor), `rotate.rs` (página de rotação de cada provedor), `git.rs` (diretório -> repositório) |
 | Base | `text.rs` (blanks sem mudar offsets), `model.rs`, `state.rs`, `paths.rs` (único que monta caminhos sob o HOME), `time.rs` |
 
 Fora disso: `install.sh` e `install.ps1` (comandos de instalação do README),
@@ -63,8 +63,9 @@ e `tests/` (o binário de ponta a ponta com HOME temporário).
   sem o valor, a pedido (`egrix rotate` ou tecla `o`).
 - `egrix guard` roda a cada prompt e tool call: sem rede, sem escrita em disco,
   sem update check.
-- Regras vêm só do binário e de `~/.config/egrix/rules/`, nunca do repositório
-  escaneado.
+- Só o binário e `~/.config/egrix/rules/` podem trocar uma regra ou liberar um
+  arquivo. O `.egrix.toml` de um repositório só acrescenta proteção: `allow` e id
+  repetido são ignorados com aviso.
 
 ## Convenções
 
